@@ -7,12 +7,72 @@ import time
 import pyautogui
 import sqlite3
 from datetime import date
-import config
+
+# --- Funções de Inicialização ---
+def abrir_bluestacks(caminho_executavel):
+    """Abre o BlueStacks se ele não estiver rodando."""
+    try:
+        nome_processo = os.path.basename(caminho_executavel)
+        # Verifica se o processo já está em execução
+        verificacao = subprocess.run(['tasklist'], capture_output=True, text=True)
+        if nome_processo in verificacao.stdout:
+            print("BlueStacks já está em execução.")
+            return True
+        
+        print("Iniciando BlueStacks...")
+        # Usa Popen para iniciar o programa e não esperar por ele
+        subprocess.Popen([caminho_executavel])
+        print("Aguardando o BlueStacks iniciar completamente (20 segundos)...")
+        time.sleep(20) # Pausa longa para garantir que o emulador carregou
+        return True
+    except FileNotFoundError:
+        print(f"ERRO: Executável do BlueStacks não encontrado em '{caminho_executavel}'. Verifique o caminho no config.py.")
+        return False
+    except Exception as e:
+        print(f"Erro inesperado ao abrir o BlueStacks: {e}")
+        return False
+
+def is_jogo_aberto(nome_pacote):
+    print(f"Verificando se '{nome_pacote}' já está em foco...")
+    try:
+        resultado_output = executar_adb("shell dumpsys window windows")
+        if resultado_output:
+            if isinstance(resultado_output, bytes):
+                resultado_str = resultado_output.decode('utf-8', 'ignore')
+            else:
+                resultado_str = resultado_output
+            if "mCurrentFocus" in resultado_str and nome_pacote in resultado_str:
+                print("Jogo já está em primeiro plano.")
+                return True
+    except Exception as e:
+        print(f"Erro ao verificar o foco do jogo: {e}")
+    
+    print("Jogo não está em foco.")
+    return False
+
+def abrir_jogo(nome_pacote):
+    if is_jogo_aberto(nome_pacote):
+        return # Se já está aberto, não faz nada
+    
+    print(f"Tentando abrir o jogo: {nome_pacote}")
+    executar_adb(f"shell monkey -p {nome_pacote} -c android.intent.category.LAUNCHER 1")
+    print("Aguardando o jogo carregar (40 segundos)...")
+    time.sleep(40)
 
 # --- Funções de Interação com o ADB ---
 def executar_adb(comando):
     try:
-        resultado = subprocess.run(['adb'] + comando.split(), check=True, capture_output=True)
+        startupinfo = None
+        if os.name == 'nt': # 'nt' é o nome do sistema operacional para Windows
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        resultado = subprocess.run(
+            ['adb'] + comando.split(),
+            check=True,
+            capture_output=True,
+            startupinfo=startupinfo, # Usado para esconder a janela no Windows
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        )
         return resultado.stdout
     except FileNotFoundError:
         print("ERRO: O comando 'adb' não foi encontrado.")
@@ -30,6 +90,20 @@ def executar_adb(comando):
 def clique_no_emulador(x, y):
     print(f"ADB: Simulando clique em ({x}, {y})")
     executar_adb(f"shell input tap {x} {y}")
+
+def clicar_na_base_da_imagem(posicao, offset_y=10):
+    if not posicao:
+        print("Aviso: Tentativa de clique em posição nula.")
+        return
+
+    # Calcula o centro horizontal (meio da largura)
+    centro_x = posicao.left + posicao.width / 2
+    
+    # Calcula a coordenada Y na base da imagem, com um pequeno recuo para cima
+    base_y = posicao.top + posicao.height - offset_y
+
+    # Chama a função de clique do emulador com as novas coordenadas
+    clique_no_emulador(centro_x, base_y)
 
 def tirar_screenshot_emulador(caminho_salvar='tela_emulador.png'):
     dados_imagem = executar_adb("exec-out screencap -p")
@@ -98,40 +172,51 @@ def invocacao_ilimitada(app_instance):
     status_queue = app_instance.status_queue
     stop_event = app_instance.stop_event
     configs = app_instance.get_configs() # Pega as configurações no momento do clique
-    estado_atual = "PAGINA_INICIAL"
-
+    status_queue.put("Iniciando ambiente...")
+    estado_atual = "INICIALIZANDO"
+    if not abrir_bluestacks(configs['caminho_bluestacks']):
+        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
+        status_queue.put("DONE")
+        return
+    abrir_jogo(configs['pacote_jogo'])
+    
+        
+    status_queue.put("Ambiente pronto. Iniciando ciclos de busca.")
+    time.sleep(5)
     ciclos = 0
     while not stop_event.is_set():
-        if estado_atual == "PAGINA_INICIAL":
-            status_queue.put("Procurando....")
-            screenshot = procurar_multiplas_imagens(configs['caminhos_botoes'], configs['confianca'])
-            
-            caminho_botao_alvo = os.path.join(configs['pasta_imagens'], 'IconeEvcIlimit.png')
-            posicao = screenshot.get(caminho_botao_alvo)
 
-            if posicao:
-                centro_botao = pyautogui.center(posicao)
-                clique_no_emulador(centro_botao.x, centro_botao.y)
-                time.sleep(2)
+        resultados_estado = procurar_multiplas_imagens(configs['caminhos_botoes'], configs['confianca'])
+        time.sleep(1)
+        caminho_seta_menu = configs['caminhos_botoes'][0]
+        caminho_icone_ilimit = configs['caminhos_botoes'][1]
+        caminho_evocar_ilimit = configs['caminhos_botoes'][2]
+        caminho_evocar_novamente = configs['caminhos_botoes'][3]
+        caminho_carta_atras = configs['caminhos_botoes'][4]
+        if resultados_estado.get(caminho_seta_menu) or resultados_estado.get(caminho_icone_ilimit):
+            estado_atual = "PAGINA_INICIAL"
+        elif resultados_estado.get(caminho_evocar_ilimit):
             estado_atual = "PAGINA_INICIAL_EVOCACAO_ILIMITADA"
-        elif estado_atual == "PAGINA_INICIAL_EVOCACAO_ILIMITADA":
-            status_queue.put("Na Página inicial de Evocação Ilimitada...")
-            screenshot = procurar_multiplas_imagens(configs['caminhos_botoes'], configs['confianca'])
-
-            caminho_botao_alvo = os.path.join(configs['pasta_imagens'], 'EvocarIlimit.png')
-            posicao = screenshot.get(caminho_botao_alvo)
-            if posicao:
-                centro_botao = pyautogui.center(posicao)
-                clique_no_emulador(centro_botao.x, centro_botao.y)
-                time.sleep(2)
+        elif resultados_estado.get(caminho_evocar_novamente) or resultados_estado.get(caminho_carta_atras):
             estado_atual = "PAGINA_EVOCACAO_ILIMITADA"
+        else:
+            estado_atual = "DESCONHECIDO"
+        status_queue.put(f"Estado atual: {estado_atual}")
+    
+        if estado_atual == "PAGINA_INICIAL":
+            status_queue.put("Na Página Inicial. Clicando...")
+            posicao_clique = resultados_estado.get(caminho_seta_menu) or resultados_estado.get(caminho_icone_ilimit)
+            clicar_na_base_da_imagem(posicao_clique)
+            time.sleep(2)
+        elif estado_atual == "PAGINA_INICIAL_EVOCACAO_ILIMITADA":
+            status_queue.put("Na Página de Evocação Ilimitada. Clicando...")
+            clicar_na_base_da_imagem(resultados_estado.get(caminho_evocar_ilimit))
+            time.sleep(2)
         elif estado_atual == "PAGINA_EVOCACAO_ILIMITADA":
-            status_queue.put("Na Página de Evocação Ilimitada...")
             ciclos += 1
             status_queue.put(f"Iniciando ciclo #{ciclos}...")
             if ciclos == 1:
-                extra = procurar_multiplas_imagens(configs['caminhos_botoes'], configs['confianca'])
-                if extra:
+                if resultados_estado.get(caminho_evocar_novamente):
                     clique_no_emulador(configs['x_clique'], configs['y_clique'])
                     time.sleep(1)
             clique_no_emulador(configs['x_clique'], configs['y_clique'])
@@ -154,4 +239,7 @@ def invocacao_ilimitada(app_instance):
                 status_queue.put("Combo não encontrado. Clicando...")
                 clique_no_emulador(configs['x_clique'], configs['y_clique'])
             time.sleep(2)
+        elif estado_atual == "DESCONHECIDO":
+            status_queue.put("Nenhum estado conhecido detectado. Aguardando...")
+            time.sleep(3)
     status_queue.put("DONE")

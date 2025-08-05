@@ -5,6 +5,15 @@ import queue
 import os
 import config
 from script import invocacao_ilimitada
+import sys
+
+def resource_path(relative_path):
+    try:
+        # PyInstaller cria uma pasta temporária e armazena o caminho em _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+    return os.path.join(base_path, relative_path)
 
 class App:
     def __init__(self, root):
@@ -40,10 +49,10 @@ class App:
 
     def get_configs(self):
         """Prepara um dicionário com todas as configurações para a thread."""
-        caminho_fixa = os.path.join(config.PASTA_IMAGENS, config.NOME_CARTA_FIXA)
-        caminhos_raras = [os.path.join(config.PASTA_IMAGENS, nome) for nome in config.LISTA_NOMES_CARTAS_RARAS]
-        raras_eu_quero = [os.path.join(config.PASTA_IMAGENS, nome) for nome in config.LISTA_NOME_DESEJO]
-        caminhos_botoes = [os.path.join(config.PASTA_IMAGENS, nome) for nome in config.LISTA_BOTOES]
+        caminho_fixa = resource_path(os.path.join(config.PASTA_IMAGENS, config.NOME_CARTA_FIXA))
+        caminhos_raras = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_NOMES_CARTAS_RARAS]
+        raras_eu_quero = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_NOME_DESEJO]
+        caminhos_botoes = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_BOTOES]
 
         configs = {
             'pasta_imagens': config.PASTA_IMAGENS,
@@ -55,7 +64,9 @@ class App:
             'x_clique': config.X_CLIQUE,
             'y_clique': config.Y_CLIQUE,
             'confianca': config.CONFIANCA,
-            'arquivo_db': config.ARQUIVO_DB
+            'arquivo_db': config.ARQUIVO_DB,
+            'caminho_bluestacks': config.CAMINHO_BLUESTACKS,
+            'pacote_jogo': config.PACOTE_JOGO,
         }
         return configs
 
@@ -87,6 +98,7 @@ class App:
             pass
         finally:
             self.root.after(100, self.process_queue)
+
 
 if __name__ == '__main__':
     root = tk.Tk()

@@ -83,11 +83,17 @@ LISTA_NOME_DESEJO = [
     'Serenmira.png',
 ]
 LISTA_BOTOES = [
+    'IconeSetaMenuEsquerdo.png',
     'IconeEvcIlimit.png',
+    'EvocarIlimit.png',
     'EvocarNovamente.png',
-    'EvocarIlimit.png'
+    'CartaAtras.png'
 ]
 # Posição de clique na tela 1920x1080
 X_CLIQUE, Y_CLIQUE = 830, 1830
 # Nível de confiança para reconhecimento de imagem
 CONFIANCA = 0.7
+
+# Em config.py
+CAMINHO_BLUESTACKS = "C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe"
+PACOTE_JOGO = "com.lilithgame.hgame.gp"
