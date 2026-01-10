@@ -7,7 +7,10 @@ import time
 import pyautogui
 import sqlite3
 from datetime import date
-
+from ppadb.client import Client as AdbClient
+ADB_PORT = 5555 
+ADB_PATH = r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe"
+device = None
 # --- Funções de Inicialização ---
 def abrir_bluestacks(caminho_executavel):
     """Abre o BlueStacks se ele não estiver rodando."""
@@ -35,7 +38,7 @@ def abrir_bluestacks(caminho_executavel):
 def is_jogo_aberto(nome_pacote):
     print(f"Verificando se '{nome_pacote}' já está em foco...")
     try:
-        resultado_output = executar_adb("shell dumpsys window windows")
+        resultado_output = executar_adb("dumpsys window windows")
         if resultado_output:
             if isinstance(resultado_output, bytes):
                 resultado_str = resultado_output.decode('utf-8', 'ignore')
@@ -55,41 +58,71 @@ def abrir_jogo(nome_pacote):
         return # Se já está aberto, não faz nada
     
     print(f"Tentando abrir o jogo: {nome_pacote}")
-    executar_adb(f"shell monkey -p {nome_pacote} -c android.intent.category.LAUNCHER 1")
+    executar_adb(f"monkey -p {nome_pacote} -c android.intent.category.LAUNCHER 1")
     print("Aguardando o jogo carregar (40 segundos)...")
     time.sleep(40)
 
 # --- Funções de Interação com o ADB ---
-def executar_adb(comando):
+def iniciar_servidor_adb():
+    """Garante que o servidor ADB (do BlueStacks) esteja rodando."""
     try:
-        startupinfo = None
-        if os.name == 'nt': # 'nt' é o nome do sistema operacional para Windows
-            startupinfo = subprocess.STARTUPINFO()
-            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        resultado = subprocess.run(
-            ['adb'] + comando.split(),
-            check=True,
-            capture_output=True,
-            startupinfo=startupinfo, # Usado para esconder a janela no Windows
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-        )
-        return resultado.stdout
-    except FileNotFoundError:
-        print("ERRO: O comando 'adb' não foi encontrado.")
-        return None
-    except subprocess.CalledProcessError as e:
-        print(f"Erro ao executar comando ADB: {e.stderr.decode('utf-8', 'ignore')}")
-        print("conectando ao emulador...")
-        try:
-            subprocess.run(['adb', 'connect', 'localhost:5555'], check=True)
-            print("Emulador conectado com sucesso.")
-        except subprocess.CalledProcessError:
-            print("Falha ao conectar ao emulador.")
+        # Tenta iniciar o servidor usando o executável específico do BlueStacks
+        subprocess.run([ADB_PATH, "start-server"], check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        print("Servidor ADB iniciado.")
+    except Exception as e:
+        print(f"Aviso: Não foi possível iniciar o servidor ADB automaticamente: {e}")
+
+def conectar_device():
+    """Gerencia a conexão com o emulador."""
+    global device
+    client = AdbClient(host="127.0.0.1", port=5037)
+    
+    try:
+        # Tenta pegar a lista de dispositivos
+        devices = client.devices()
+        
+        if not devices:
+            print("Nenhum dispositivo encontrado. Tentando conectar...")
+            # Tenta conectar explicitamente na porta do BlueStacks
+            client.remote_connect("127.0.0.1", ADB_PORT)
+            devices = client.devices()
+
+        if devices:
+            # Pega o primeiro dispositivo encontrado
+            device = devices[0]
+            print(f"Dispositivo conectado: {device.serial}")
+            return True
+        else:
+            print("ERRO: Não foi possível conectar ao emulador.")
+            return False
+            
+    except RuntimeError:
+        # Geralmente acontece se o servidor ADB não estiver rodando
+        iniciar_servidor_adb()
+        return conectar_device() # Tenta de novo recursivamente
+def executar_adb(comando):
+    global device
+
+    if device is None:
+        if not conectar_device():
+            return None
+    try:
+        cmd_limpo = comando.strip()
+        resultado = device.shell(cmd_limpo)
+    
+        return resultado
+    except Exception as e:
+        print(f"Erro ao executar comando: {e}")
+        # Se der erro de conexão, reseta o device para tentar reconectar na próxima
+        device = None 
         return None
 
 def clique_no_emulador(x, y):
+    x = int(x)
+    y = int(y)
+    
     print(f"ADB: Simulando clique em ({x}, {y})")
-    executar_adb(f"shell input tap {x} {y}")
+    executar_adb(f"input tap {x} {y}")
 
 def clicar_na_base_da_imagem(posicao, offset_y=10):
     if not posicao:
@@ -105,14 +138,27 @@ def clicar_na_base_da_imagem(posicao, offset_y=10):
     # Chama a função de clique do emulador com as novas coordenadas
     clique_no_emulador(centro_x, base_y)
 
-def tirar_screenshot_emulador(caminho_salvar='tela_emulador.png'):
-    dados_imagem = executar_adb("exec-out screencap -p")
-    if dados_imagem:
-        with open(caminho_salvar, 'wb') as f:
-            f.write(dados_imagem)
-        return caminho_salvar
-    print("Falha ao tirar screenshot do emulador.")
-    return None
+def tirar_screenshot_emulador():
+    global device
+
+    if device is None:
+        print("Reconectando para tirar print...")
+        if not conectar_device():
+            return None
+    try:
+        # O método .screencap() retorna bytes (b'\x89PNG...')
+        dados_imagem = device.screencap()
+        
+        caminho_arquivo = "screenshot.png"
+        
+        # 'wb' significa Write Binary (Gravação Binária)
+        with open(caminho_arquivo, "wb") as f:
+            f.write(dados_imagem)     
+        return caminho_arquivo
+
+    except Exception as e:
+        print(f"Erro ao tirar screenshot: {e}")
+        return None
 
 # --- Funções de Lógica do Jogo ---
 def procurar_multiplas_imagens(lista_de_caminhos, confianca):
@@ -125,6 +171,9 @@ def procurar_multiplas_imagens(lista_de_caminhos, confianca):
         try:
             resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, screenshot_path, confidence=confianca)
         except Exception:
+            resultados[caminho_imagem] = None
+        except Exception as e:
+            print(f"ERRO ao processar '{caminho_imagem}': {e}")
             resultados[caminho_imagem] = None
     return resultados
 
@@ -239,7 +288,66 @@ def invocacao_ilimitada(app_instance):
                 status_queue.put("Combo não encontrado. Clicando...")
                 clique_no_emulador(configs['x_clique'], configs['y_clique'])
             time.sleep(2)
-        elif estado_atual == "DESCONHECIDO":
-            status_queue.put("Nenhum estado conhecido detectado. Aguardando...")
-            time.sleep(3)
+
     status_queue.put("DONE")
+
+def jornada_ilusoria(app_instance):
+    status_queue = app_instance.status_queue
+    count_queue = app_instance.count_queue
+    stop_event = app_instance.stop_event
+    configs = app_instance.get_configs() # Pega as configurações no momento do clique
+    status_queue.put("Iniciando ambiente...")
+    estado_atual = "INICIALIZANDO"
+    count = 0
+    count_queue.put(0)
+    if not abrir_bluestacks(configs['caminho_bluestacks']):
+        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
+        status_queue.put("DONE")
+        return
+    abrir_jogo(configs['pacote_jogo'])
+    status_queue.put("Ambiente pronto. Iniciando ciclos de busca.")
+    time.sleep(5)
+    while not stop_event.is_set():
+        resultados_estado = procurar_multiplas_imagens(configs['caminhos_jornada'], configs['confianca'])
+        time.sleep(1)
+        caminho_jornada = configs['caminhos_jornada'][0]
+        caminho_desafio = configs['caminhos_jornada'][1]
+        caminho_batalhar = configs['caminhos_jornada'][2]
+        caminho_tentarNovamente = configs['caminhos_jornada'][3]
+        if resultados_estado.get(caminho_jornada):
+            estado_atual = "PAGINA_INICIAL"
+        elif resultados_estado.get(caminho_desafio):
+            estado_atual = "PAGINA_INICIAL_JORNADA"
+        elif resultados_estado.get(caminho_batalhar):
+            estado_atual = "PAGINA_BATALHAR"
+        elif resultados_estado.get(caminho_tentarNovamente):
+            estado_atual = "PAGINA_DERROTA"
+        else:
+            estado_atual = "DESCONHECIDO"
+        # status_queue.put(f"Estado atual: {estado_atual}")
+        
+        if estado_atual == "PAGINA_INICIAL":
+            status_queue.put("Na Página Inicial. Clicando...")
+            posicao_clique = resultados_estado.get(caminho_jornada)
+            clicar_na_base_da_imagem(posicao_clique)
+            time.sleep(3)
+        elif estado_atual == "PAGINA_INICIAL_JORNADA":
+            status_queue.put("Na Página Jornada. Clicando...")
+            posicao_clique = resultados_estado.get(caminho_desafio)
+            clicar_na_base_da_imagem(posicao_clique)
+            count += 1
+            count_queue.put(count)
+            time.sleep(5)
+        elif estado_atual == "PAGINA_BATALHAR":
+            status_queue.put("Na Página de Seleção. Clicando...")
+            posicao_clique = resultados_estado.get(caminho_batalhar)
+            clicar_na_base_da_imagem(posicao_clique)
+            time.sleep(5)
+        elif estado_atual == "PAGINA_DERROTA":
+            status_queue.put("Na Página de Derrota. Clicando...")
+            posicao_clique = resultados_estado.get(caminho_tentarNovamente)
+            clicar_na_base_da_imagem(posicao_clique)
+            time.sleep(3)
+        elif estado_atual == "DESCONHECIDO":
+            # status_queue.put("Nenhum estado conhecido detectado. Aguardando...")
+            time.sleep(3)
