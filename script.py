@@ -6,7 +6,7 @@ import os
 import time
 import pyautogui
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from ppadb.client import Client as AdbClient
 ADB_PORT = 5555 
 ADB_PATH = r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe"
@@ -159,6 +159,34 @@ def tirar_screenshot_emulador():
     except Exception as e:
         print(f"Erro ao tirar screenshot: {e}")
         return None
+def salvar_print_vitoria():
+    global device
+
+    if device is None:
+        if not conectar_device():
+            return
+
+    try:
+        # Pega os bytes da imagem
+        dados_imagem = device.screencap()
+
+        # 1. Cria a pasta 'prints_vitorias' se ela não existir
+        pasta_destino = "prints_vitorias"
+        if not os.path.exists(pasta_destino):
+            os.makedirs(pasta_destino)
+            
+        # 2. Gera um nome único: Ex: vitoria_2023-10-25_14-30-01.png
+        nome_arquivo = f"vitoria_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.png"
+        caminho_completo = os.path.join(pasta_destino, nome_arquivo)
+        
+        # 3. Salva o arquivo
+        with open(caminho_completo, "wb") as f:
+            f.write(dados_imagem)
+            
+        print(f"Screenshot de vitória salvo em: {caminho_completo}")
+
+    except Exception as e:
+        print(f"Erro ao salvar print de vitória: {e}")
 
 # --- Funções de Lógica do Jogo ---
 def procurar_multiplas_imagens(lista_de_caminhos, confianca):
@@ -314,6 +342,8 @@ def jornada_ilusoria(app_instance):
         caminho_desafio = configs['caminhos_jornada'][1]
         caminho_batalhar = configs['caminhos_jornada'][2]
         caminho_tentarNovamente = configs['caminhos_jornada'][3]
+        caminho_vitoria = configs['caminhos_jornada'][4]
+        caminho_estatistica = configs['caminhos_jornada'][5]
         if resultados_estado.get(caminho_jornada):
             estado_atual = "PAGINA_INICIAL"
         elif resultados_estado.get(caminho_desafio):
@@ -322,6 +352,16 @@ def jornada_ilusoria(app_instance):
             estado_atual = "PAGINA_BATALHAR"
         elif resultados_estado.get(caminho_tentarNovamente):
             estado_atual = "PAGINA_DERROTA"
+        elif resultados_estado.get(caminho_vitoria):
+            status_queue.put("Vitória detectada! Salvando print...")
+            clicar_na_base_da_imagem(resultados_estado.get(caminho_estatistica))
+            time.sleep(3)
+            salvar_print_vitoria()
+            time.sleep(1)
+            clique_no_emulador(92, 11)
+            time.sleep(1)
+            clicar_na_base_da_imagem(resultados_estado.get(caminho_vitoria))
+            time.sleep(5)
         else:
             estado_atual = "DESCONHECIDO"
         # status_queue.put(f"Estado atual: {estado_atual}")

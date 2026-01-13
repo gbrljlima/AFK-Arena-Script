@@ -93,7 +93,9 @@ LISTA_JORNADA = [
     'JornadaIlusoria.png',
     'Desafio.png',
     'Batalhar.png',
-    'TentarNovamente.png'
+    'TentarNovamente.png',
+    'Vitoria.png',
+    'Estatistica.png',
 ]
 
 # Posição de clique na tela 1920x1080
