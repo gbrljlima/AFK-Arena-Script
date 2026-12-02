@@ -116,6 +116,17 @@ CONFIANCA = 0.6
 CAMINHO_BLUESTACKS = "C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe"
 PACOTE_JOGO = "com.lilithgame.hgame.gp"
 PACOTE_OBELISK = "com.checkbox.minershminer"
+# Evento de Natal do Obelisk Miner (ordem usada por NOMES_EVENTO em script.py)
+LISTA_EVENTO_NATAL = [
+    'Bola.png',
+    'Leite.png',
+    'EventoNatal.png',
+    'BotaoEvento.png',
+]
+# O jogo trata o toque na arena ~90px ACIMA do ponto tocado (o círculo de toque aparece
+# acima do dedo). Para acertar um recurso é preciso tocar 90px ABAIXO dele. Flocos de
+# neve são UI e usam o ponto exato.
+OFFSET_TOQUE_ARENA = 90
 # Template da folha de compra do Google Play (guarda contra compras acidentais)
 IMG_GOOGLE_PLAY = 'GooglePlay.png'
 # Minutos de pausa entre coletas do Obelisk Miner

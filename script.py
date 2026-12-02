@@ -5,6 +5,8 @@ import subprocess
 import os
 import struct
 import time
+import cv2
+import numpy as np
 import pyautogui
 import sqlite3
 import traceback
@@ -709,3 +711,162 @@ def _obelisk_loop(app_instance):
                 except Exception as e:
                     print(f"Falha ao salvar tela desconhecida: {e}")
             time.sleep(3)
+
+
+# ===================== Evento de Natal (Obelisk Miner) =====================
+# Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao')
+_cache_templates = {}
+
+
+def _template(caminho):
+    if caminho not in _cache_templates:
+        t = cv2.imread(caminho)
+        if t is None:
+            raise FileNotFoundError(f"Template não encontrado: {caminho}")
+        _cache_templates[caminho] = t
+    return _cache_templates[caminho]
+
+
+def screenshot_array():
+    """Screenshot do emulador direto em memória (BGR), sem gravar em disco."""
+    global device
+    if device is None and not conectar_device():
+        return None
+    try:
+        return cv2.imdecode(np.frombuffer(device.screencap(), np.uint8), cv2.IMREAD_COLOR)
+    except Exception as e:
+        print(f"Erro ao capturar a tela: {e}")
+        device = None
+        return None
+
+
+def achar_template(img, caminho, limiar=0.8, y0=0, y1=None, distancia_min=40):
+    """Centros (x, y) de todas as ocorrências do template na faixa vertical y0..y1."""
+    t = _template(caminho)
+    faixa = img[y0:y1]
+    if faixa.shape[0] < t.shape[0] or faixa.shape[1] < t.shape[1]:
+        return []
+    r = cv2.matchTemplate(faixa, t, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where(r >= limiar)
+    centros = []
+    for _, x, y in sorted(zip(r[ys, xs], xs, ys), reverse=True):
+        cx, cy = int(x + t.shape[1] // 2), int(y + y0 + t.shape[0] // 2)
+        if all((cx - a) ** 2 + (cy - b) ** 2 > distancia_min ** 2 for a, b in centros):
+            centros.append((cx, cy))
+    return centros
+
+
+def achar_flocos(img, y0=330, y1=1430):
+    """Flocos de neve caindo. O template não serve (eles giram e mudam de tamanho),
+    então detecta por cor: ciano claro, em manchas grandes."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    m = ((h >= 85) & (h <= 105) & (s >= 60) & (s <= 200) & (v >= 225)).astype(np.uint8) * 255
+    m[:y0] = 0
+    m[y1:] = 0
+    m = cv2.dilate(m, np.ones((9, 9), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    return [(int(cen[i][0]), int(cen[i][1])) for i in range(1, n) if st[i][4] > 1500]
+
+
+def toque_longo(x, y, repeticoes=1, ms=70):
+    """Toque mantido (o jogo ignora toques instantâneos). Várias repetições num comando só."""
+    cmd = " ; ".join([f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {ms}"] * repeticoes)
+    executar_adb(cmd)
+
+
+def evento_natal(app_instance):
+    status_queue = app_instance.status_queue
+    try:
+        _evento_natal_loop(app_instance)
+    except Exception as e:
+        print(f"ERRO no evento_natal: {e}")
+        traceback.print_exc()
+        status_queue.put(f"ERRO: {e}")
+    finally:
+        status_queue.put("DONE")
+
+
+def _evento_natal_loop(app_instance):
+    status_queue = app_instance.status_queue
+    stop_event = app_instance.stop_event
+    configs = app_instance.get_configs()
+    ev = dict(zip(NOMES_EVENTO, configs['caminhos_evento']))
+    offset = configs['offset_arena']
+
+    status_queue.put("Iniciando ambiente...")
+    if not abrir_bluestacks(configs['caminho_bluestacks']):
+        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
+        return
+    abrir_jogo(configs['pacote_obelisk'])
+
+    flocos_clicados = 0
+    recursos_coletados = 0
+    alvo = None            # (tipo, posição) do recurso em coleta
+    toques_no_alvo = 0
+    ultima_guarda = 0.0
+    sem_arena = 0
+
+    while not stop_event.is_set():
+        # Guarda contra compras acidentais, a cada ~10 s.
+        if time.time() - ultima_guarda > 10:
+            ultima_guarda = time.time()
+            if cancelar_compra_se_aberta(configs, status_queue):
+                continue
+
+        img = screenshot_array()
+        if img is None:
+            time.sleep(2)
+            continue
+
+        # 1) Estamos na arena do evento?
+        if not achar_template(img, ev['arena'], 0.85, y0=1400, y1=1530):
+            alvo = None
+            botao = achar_template(img, ev['botao'], 0.85)
+            if botao:
+                status_queue.put("Abrindo o evento...")
+                toque_longo(botao[0][0], botao[0][1], ms=100)
+                time.sleep(3)
+            else:
+                sem_arena += 1
+                status_queue.put(f"Aguardando o mapa principal ou o evento... ({sem_arena})")
+                time.sleep(2)
+            continue
+        sem_arena = 0
+
+        # 2) Flocos de neve têm prioridade: caem rápido. Toque no ponto exato.
+        flocos = achar_flocos(img)
+        if flocos:
+            for x, y in flocos[:2]:
+                toque_longo(x, y, ms=60)
+                flocos_clicados += 1
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+            continue
+
+        # 3) Recursos parados (bolas e copos): ~90 px abaixo do item.
+        itens = [('bola', p) for p in achar_template(img, ev['bola'], 0.8, y0=366, y1=1425)]
+        itens += [('leite', p) for p in achar_template(img, ev['leite'], 0.8, y0=366, y1=1425)]
+        # Só itens cuja posição tocada (y + offset) fica dentro da arena.
+        itens = [i for i in itens if 400 <= i[1][1] <= 1300]
+
+        if alvo:  # segue o alvo atual (a arena rola devagar)
+            proximos = [i for i in itens if i[0] == alvo[0] and abs(i[1][0] - alvo[1][0]) < 30
+                        and abs(i[1][1] - alvo[1][1]) < 220]
+            if proximos:
+                alvo = min(proximos, key=lambda i: abs(i[1][1] - alvo[1][1]))
+            else:
+                recursos_coletados += 1
+                alvo, toques_no_alvo = None, 0
+        if not alvo and itens:
+            alvo = itens[0]
+            toques_no_alvo = 0
+        if alvo:
+            x, y = alvo[1]
+            toque_longo(x, y + offset, repeticoes=3)
+            toques_no_alvo += 3
+            if toques_no_alvo > 90:   # não está saindo: abandona este item
+                alvo, toques_no_alvo = None, 0
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+        else:
+            time.sleep(0.3)

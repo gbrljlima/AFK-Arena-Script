@@ -7,6 +7,7 @@ import config
 from script import invocacao_ilimitada
 from script import jornada_ilusoria
 from script import obelisk_miner
+from script import evento_natal
 import sys
 
 def resource_path(relative_path):
@@ -29,10 +30,12 @@ class App:
         self.frame_invocacao = ttk.Frame(self.abas)
         self.frame_jornada = ttk.Frame(self.abas)
         self.frame_obelisk = ttk.Frame(self.abas)
+        self.frame_natal = ttk.Frame(self.abas)
 
         self.abas.add(self.frame_invocacao, text="Invocação Ilimitada")
         self.abas.add(self.frame_jornada, text="Jornada Ilusória")
         self.abas.add(self.frame_obelisk, text="Obelisk Miner")
+        self.abas.add(self.frame_natal, text="Evento de Natal")
 
         # --- CRIAÇÃO DOS WIDGETS ---
         self.fixa_frame = ttk.LabelFrame(self.frame_invocacao, text="Carta Fixa do Combo")
@@ -50,6 +53,8 @@ class App:
         self.status_invocacao_label.pack(side='top', pady=10)
         self.status_obelisk_label = tk.Label(self.frame_obelisk, text="Pronto para iniciar.", font=("Helvetica", 12))
         self.status_obelisk_label.pack(side='top', pady=10)
+        self.status_natal_label = tk.Label(self.frame_natal, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_natal_label.pack(side='top', pady=10)
 
         self.start_invocacao_button = ttk.Button(self.frame_invocacao, text="Iniciar", command=self.start_automation)
         self.start_invocacao_button.pack(side="left", padx=5, pady=5)
@@ -57,6 +62,8 @@ class App:
         self.start_jornada_button.pack(padx=5, pady=10)
         self.start_obelisk_button = ttk.Button(self.frame_obelisk, text="Iniciar obelisk", command=self.start_automation_obelisk)
         self.start_obelisk_button.pack(padx=5, pady=10)
+        self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
+        self.start_natal_button.pack(padx=5, pady=10)
 
         self.count_label = ttk.Label(self.frame_jornada, text="Batalhas: 0", font=("Helvetica", 12))
         self.count_label.pack(pady=20)
@@ -104,6 +111,8 @@ class App:
             'caminhos_jornada': caminhos_jornada,
             'caminhos_obelisk': caminhos_obelisk,
             'minutos_obelisk': config.MINUTOS_OBELISK,
+            'caminhos_evento': [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_EVENTO_NATAL],
+            'offset_arena': config.OFFSET_TOQUE_ARENA,
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
         return configs
@@ -150,12 +159,27 @@ class App:
         )
         self.automation_thread.start()
 
+    def start_automation_natal(self):
+        # Event novo a cada execução (ver start_automation).
+        self.stop_event = threading.Event()
+        self.start_natal_button.config(state="disabled")
+        self.stop_button.config(state="normal")
+
+        self.automation_thread = threading.Thread(
+            target=evento_natal,
+            args=(self,),
+            daemon=True
+        )
+        self.automation_thread.start()
+
     def stop_automation(self):
         self.stop_event.set()
         self.start_jornada_button.config(state="normal")
         self.start_obelisk_button.config(state="normal")
         self.start_invocacao_button.config(state="normal")
+        self.start_natal_button.config(state="normal")
         self.stop_button.config(state="disabled")
+        self.status_natal_label.config(text="Script Parado")
 
         self.status_jornada_label.config(text="Script Parado")
         self.status_invocacao_label.config(text="Script Parado")
@@ -174,8 +198,10 @@ class App:
                     self.start_invocacao_button.config(state="normal")
                     self.start_jornada_button.config(state="normal")
                     self.start_obelisk_button.config(state="normal")
+                    self.start_natal_button.config(state="normal")
                     self.stop_button.config(state="disabled")
-                    
+
+                    self.status_natal_label.config(text="Tarefa finalizada.")
                     self.status_invocacao_label.config(text="Tarefa finalizada.")
                     self.status_jornada_label.config(text="Tarefa finalizada.")
                     self.status_obelisk_label.config(text="Tarefa finalizada.")
@@ -188,6 +214,8 @@ class App:
                         self.status_invocacao_label.config(text=message)
                     elif 'disabled' in self.start_obelisk_button.state():
                         self.status_obelisk_label.config(text=message)
+                    elif 'disabled' in self.start_natal_button.state():
+                        self.status_natal_label.config(text=message)
         except queue.Empty:
             pass # Se não tiver status novo, não tem problema
 
