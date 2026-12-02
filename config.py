@@ -97,12 +97,26 @@ LISTA_JORNADA = [
     'Vitoria.png',
     'Estatistica.png',
 ]
+LISTA_OBELISK = [
+    'Loja.png',
+    'Lootbug1.png',
+    'Lootbug2.png',
+    'Claim.png',
+    'Close.png',
+    'Confirm.png',
+    'X_lootbug.png',
+]
 
 # Posição de clique na tela 1920x1080
 X_CLIQUE, Y_CLIQUE = 830, 1830
 # Nível de confiança para reconhecimento de imagem
-CONFIANCA = 0.8
+CONFIANCA = 0.6
 
 # Em config.py
 CAMINHO_BLUESTACKS = "C:\\Program Files\\BlueStacks_nxt\\HD-Player.exe"
 PACOTE_JOGO = "com.lilithgame.hgame.gp"
+PACOTE_OBELISK = "com.checkbox.minershminer"
+# Template da folha de compra do Google Play (guarda contra compras acidentais)
+IMG_GOOGLE_PLAY = 'GooglePlay.png'
+# Minutos de pausa entre coletas do Obelisk Miner
+MINUTOS_OBELISK = 40
