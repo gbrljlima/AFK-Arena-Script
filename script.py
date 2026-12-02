@@ -715,7 +715,7 @@ def _obelisk_loop(app_instance):
 
 # ===================== Evento de Natal (Obelisk Miner) =====================
 # Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
-NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino')
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino', 'bola_d')
 _cache_templates = {}
 
 
@@ -770,6 +770,22 @@ def achar_flocos(img, y0=330, y1=1430):
     return [(int(cen[i][0]), int(cen[i][1])) for i in range(1, n) if st[i][4] > 1500]
 
 
+def achar_manchas_douradas(img, y0=366, y1=1425, x0=160, x1=920):
+    """Manchas grandes e arredondadas de dourado vivo dentro da arena (candidatas a RECURSO DOURADO).
+    Só serve para descobrir sprites novos: o robô salva o recorte quando nenhum template o reconhece.
+    Retorna (x, y, largura, altura) de cada mancha."""
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))     # tira letras finas ("+12 coins")
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        if area >= 700 and 36 <= w <= 100 and 36 <= h <= 100 and 0.6 <= w / h <= 1.6:
+            out.append((int(cen[i][0]) + x0, int(cen[i][1]) + y0, w, h))
+    return out
+
+
 def toque_longo(x, y, repeticoes=1, ms=70):
     """Toque mantido (o jogo ignora toques instantâneos). Várias repetições num comando só."""
     cmd = " ; ".join([f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {ms}"] * repeticoes)
@@ -807,6 +823,8 @@ def _evento_natal_loop(app_instance):
     toques_no_alvo = 0
     ultima_guarda = 0.0
     sem_arena = 0
+    ignorados = []         # (x, y, até quando): itens abandonados, para não ficar preso neles
+    candidatos_dourados = []   # [x, y, visto desde, já salvo]: manchas douradas sem template
 
     while not stop_event.is_set():
         # Guarda contra compras acidentais, a cada ~10 s.
@@ -850,8 +868,33 @@ def _evento_natal_loop(app_instance):
         itens += [('pao', p) for p in achar_template(img, ev['pao'], 0.8, y0=366, y1=1425)]
         itens += [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
         itens += [('sino', p) for p in achar_template(img, ev['sino'], 0.8, y0=366, y1=1425)]
-        # Só itens cuja posição tocada (y + offset) fica dentro da arena.
+        # Recursos DOURADOS (rendem 5x) vêm primeiro. Já vimos a bola dourada; os outros tipos ainda
+        # não apareceram: manchas douradas sem template são salvas em debug_dourados/ para virar template.
+        dourados = [('bola_d', p) for p in achar_template(img, ev['bola_d'], 0.8, y0=366, y1=1425)]
+        # Efeitos de golpe também são dourados, mas somem em menos de 1 s: só vale a mancha que PERMANECE
+        # no mesmo lugar por 3 s (recurso parado).
+        agora = time.time()
+        novos = []
+        for cx, cy, w, h in achar_manchas_douradas(img):
+            if any(abs(cx - p[0]) < 45 and abs(cy - p[1]) < 45 for _, p in dourados):
+                continue
+            ant = next((c for c in candidatos_dourados if abs(c[0] - cx) < 25 and abs(c[1] - cy) < 25), None)
+            novos.append([cx, cy, ant[2] if ant else agora, ant[3] if ant else False])
+        candidatos_dourados = novos
+        for c in candidatos_dourados:
+            if not c[3] and agora - c[2] >= 3.0:
+                c[3] = True
+                pasta = 'debug_dourados'
+                os.makedirs(pasta, exist_ok=True)
+                if len(os.listdir(pasta)) < 40:
+                    cv2.imwrite(os.path.join(pasta, f"{datetime.now():%H%M%S}_{c[0]}x{c[1]}.png"),
+                                img[max(0, c[1] - 60):c[1] + 60, max(0, c[0] - 60):c[0] + 60])
+                    print(f"Mancha dourada desconhecida e parada em ({c[0]}, {c[1]}): recorte salvo em {pasta}/")
+        itens = dourados + itens
+        # Só itens cuja posição tocada (y + offset) fica dentro da arena (e que não foram abandonados há pouco).
         itens = [i for i in itens if 400 <= i[1][1] <= 1300]
+        ignorados = [g for g in ignorados if g[2] > time.time()]
+        itens = [i for i in itens if not any(abs(i[1][0] - g[0]) < 60 and abs(i[1][1] - g[1]) < 60 for g in ignorados)]
 
         if alvo:  # segue o alvo atual (a arena rola devagar)
             proximos = [i for i in itens if i[0] == alvo[0] and abs(i[1][0] - alvo[1][0]) < 30
@@ -868,7 +911,8 @@ def _evento_natal_loop(app_instance):
             x, y = alvo[1]
             toque_longo(x, y + offset, repeticoes=3)
             toques_no_alvo += 3
-            if toques_no_alvo > 90:   # não está saindo: abandona este item
+            if toques_no_alvo > 90:   # não está saindo: abandona este item (e o ignora por 45 s)
+                ignorados.append((x, y, time.time() + 45))
                 alvo, toques_no_alvo = None, 0
             status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
         else:

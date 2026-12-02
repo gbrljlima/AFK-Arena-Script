@@ -114,6 +114,11 @@ def stats(niv, boons):
         acc=niv['keen'],
         ls_ch=0.003 * niv['blood'] + 0.003 * niv['gem_ls'],
         ls_amt=0.10,
+        regen=0.2 * niv.get('rec', 0),                  # Recovery: +0,2 de vida/s por nível
+        # O chefe foi medido com Weary Enemies e Armor Shred no nível 5: acima disso, o chefe fica
+        # mais fraco (-1 de ataque / -1 de armadura por nível, armadura nunca abaixo de 0).
+        inim_atk=niv.get('weary', 5) - 5,
+        inim_armor=niv.get('shred', 5) - 5,
     )
 
 
@@ -122,14 +127,16 @@ def _acerto(acc, dodge):
 
 
 def dano_esperado(P, B=BOSS):
-    dp = max(1, P['atk'] - B['armor'])
+    armor_b = max(0, B['armor'] - P.get('inim_armor', 0))
+    atk_b = B['atk'] - P.get('inim_atk', 0)
+    dp = max(1, P['atk'] - armor_b)
     mp = dp * (1 + P['crit'] * (P['cdmg'] - 1))
     dps = mp * _acerto(P['acc'], B['dodge']) / P['atime']
     t = B['hp'] / dps
-    db = max(1, B['atk'] - P['armor'])
+    db = max(1, atk_b - P['armor'])
     mb = db * (1 + B['crit'] * (B['cdmg'] - 1))
     ataques = t / B['atime'] * _acerto(B['acc'], P['dodge'])
-    cura = (t / P['atime']) * P['ls_ch'] * P['ls_amt'] * mp
+    cura = (t / P['atime']) * P['ls_ch'] * P['ls_amt'] * mp + P.get('regen', 0) * t
     return ataques * mb - cura
 
 
@@ -148,14 +155,16 @@ def ganho_efetivo(niv, chave, boons):
 ABA_Y = 1675
 ABAS = {'fight': 140, 'refinery': 340, 'training': 540, 'snowflakes': 740, 'rewards': 940}
 
-# Training: (chave, posição do nó na tela após rolar ao topo, nível máximo esperado)
-TRAINING = [
-    ('vit', (540, 680), 30),
-    ('str', (340, 920), 20),
-    ('swi', (740, 920), 20),
-    ('tou', (240, 1160), 15),
-    ('pre', (840, 1160), 25),
-]
+# Training: chave -> (x da coluna do nó, nível máximo esperado). Os nós são achados por ÍCONE
+# (config.IMG_TREINO), porque a posição muda com o banner de boon pendente e com a rolagem.
+# Toughness (maximizada), Footwork, Bloodlust, Keen Eye e Recovery têm valor baixo no modelo e
+# ficam de fora (Recovery foi comprado à mão até o nível 5).
+TREINO = {
+    'vit': (540, 30), 'str': (340, 20), 'swi': (740, 20), 'pre': (840, 25),
+    'shred': (640, 10), 'fero': (840, 25), 'weary': (840, 15),
+}
+N_VISTAS_TREINO = 5       # topo + até 4 deslizes lentos de 300 px (~350 px de rolagem cada)
+DESLIZE_TREINO = "input swipe 60 1250 60 950 600"   # x=60: fora das colunas dos nós
 # Refinery: chave -> (modelo/pool de barra, nível máximo esperado)
 REFINERY = {
     'gem_atk': ('gem', 10), 'gem_hp': ('gem', 10),
@@ -250,7 +259,8 @@ def _ler_no_training(img=None):
         im = img if img is not None else _img_estavel()
         nivel = ler_nivel(im[1371:1409, 560:712])
         vivo = _botao_vivo(im, 750, 985, 1450, 1520)
-        custo = ler_numero(im[1453:1511, 865:1000]) if vivo >= 0.3 else 0   # sem botão aceso, custo é irrelevante
+        # x0=845: custos de 5 dígitos (>= 10000) começam mais à esquerda e eram lidos errado/None
+        custo = ler_numero(im[1453:1511, 845:1000]) if vivo >= 0.3 else 0   # sem botão aceso, custo é irrelevante
         if nivel is not None and custo is not None:
             break
         img = None
@@ -258,38 +268,84 @@ def _ler_no_training(img=None):
     return nivel, custo, vivo
 
 
+def _achar_no_training(img, cfg, chave):
+    """Centro (x, y) do nó `chave` na tela, ou None. Só aceita nós totalmente visíveis (fora do
+    cabeçalho e do painel de baixo) e na coluna esperada (ícones parecidos ficam em colunas diferentes)."""
+    x0, _ = TREINO[chave]
+    t = S._template(cfg['treino_' + chave])
+    r = cv2.matchTemplate(img[200:1340], t, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where(r >= 0.97)
+    melhor = None
+    for y, x in zip(ys, xs):
+        cx, cy = int(x + t.shape[1] // 2), int(y + 200 + t.shape[0] // 2)
+        if abs(cx - x0) <= 45 and 260 <= cy <= 1250 and (melhor is None or r[y, x] > melhor[2]):
+            melhor = (cx, cy, float(r[y, x]))
+    return (melhor[0], melhor[1]) if melhor else None
+
+
+def _vista_training(k):
+    """Rola o Training ao topo e desce k deslizes lentos. Retorna a imagem estável."""
+    _rolar_ao_topo(60, 500, 1100)
+    for _ in range(k):
+        S.executar_adb(DESLIZE_TREINO)
+        time.sleep(1.5)
+    return _img_estavel()
+
+
 def _passada_training(cfg, niv, boons, estado, q, stop):
     """Compra a melhor melhoria do Training que der para pagar. Retorna True se comprou."""
     if estado['compras'] >= cfg['max_compras']:
         return False
     _ir_para_aba('training')
-    _rolar_ao_topo(540, 500, 1100)
-    candidatos = []
-    for chave, (x, y), nmax in TRAINING:
+    # 1) Lê todos os nós, vista a vista (rolando um pouco a cada vez). Só decide depois de ler tudo,
+    #    para o ganho de cada nó usar os níveis já atualizados dos outros.
+    leituras = {}                                   # chave -> (vista, nível, nmax, custo, vivo)
+    _rolar_ao_topo(60, 500, 1100)
+    for k in range(N_VISTAS_TREINO):
         if stop.is_set():
             return False
-        if chave in estado['bloqueados']:
+        if k:
+            S.executar_adb(DESLIZE_TREINO)
+            time.sleep(1.5)
+        img = _img_estavel()
+        for chave, (_, nmax) in TREINO.items():
+            if chave in leituras or chave in estado['bloqueados']:
+                continue
+            pos = _achar_no_training(img, cfg, chave)
+            if pos is None:
+                continue
+            _tap(*pos)
+            time.sleep(0.9)
+            nivel, custo, vivo = _ler_no_training()
+            if nivel is None or custo is None or nivel[1] != nmax:
+                _log(f"Training {chave}: leitura inesperada (nível={nivel}, custo={custo}); ignorado.")
+                leituras[chave] = None
+                continue
+            niv[chave] = nivel[0]
+            leituras[chave] = (k, nivel[0], nmax, custo, vivo)
+    candidatos = []
+    for chave, lei in leituras.items():
+        if lei is None:
             continue
-        _tap(x, y)
-        time.sleep(0.9)
-        nivel, custo, vivo = _ler_no_training()
-        if nivel is None or custo is None or nivel[1] != nmax:
-            _log(f"Training {chave}: leitura inesperada (nível={nivel}, custo={custo}); ignorado.")
-            continue
-        niv[chave] = nivel[0]
-        if nivel[0] >= nmax or vivo < 0.3:
+        k, nv, nmax, custo, vivo = lei
+        if nv >= nmax or vivo < 0.3 or not custo:
             continue
         g = ganho_efetivo(niv, chave, boons)
-        candidatos.append((g / custo, chave, (x, y), custo, nivel[0], g, nmax))
+        candidatos.append((g / custo, chave, k, custo, nv, g, nmax))
     if not candidatos:
         return False
     candidatos.sort(reverse=True)
-    razao, chave, (x, y), custo, nv, g, nmax = candidatos[0]
-    # Reseleciona o nó vencedor e SÓ segue se o painel for mesmo dele: nível, nível máximo e custo
-    # iguais aos lidos antes (bug antigo: o toque falhava e a compra caía em outro nó).
+    razao, chave, kv, custo, nv, g, nmax = candidatos[0]
+    # 2) Volta à vista do vencedor, o acha de novo e SÓ segue se o painel for mesmo dele: nível,
+    #    nível máximo e custo iguais aos lidos antes (bug antigo: o toque falhava e a compra caía em outro nó).
     selecionado = False
+    nivel = custo2 = None
     for _ in range(3):
-        _tap(x, y)
+        img = _vista_training(kv)
+        pos = _achar_no_training(img, cfg, chave)
+        if pos is None:
+            continue
+        _tap(*pos)
         time.sleep(1.0)
         nivel, custo2, vivo = _ler_no_training()
         if (nivel is not None and nivel[1] == nmax and nivel[0] == nv
@@ -299,6 +355,7 @@ def _passada_training(cfg, niv, boons, estado, q, stop):
     if not selecionado:
         _log(f"Training {chave}: não consegui reselecionar o nó (painel mostra nível={nivel}, custo={custo2}); "
              f"abortando esta rodada sem comprar.", q)
+        estado['bloqueados'].add(chave)
         return False
     if cfg.get('simulacao'):
         _log(f"SIMULAÇÃO Training {chave}: compraria nível {nv} -> {nv + 1} por {custo} moedas "
@@ -444,6 +501,38 @@ def _passada_refinery(cfg, niv, boons, estado, q, stop):
     return comprou_algo
 
 
+def _enfileirar_barras(cfg, q, stop):
+    """Gingerbread e Sleigh Bell não refinam sozinhas (o "Auto" de cada uma é uma melhoria cara):
+    enfileira o máximo que o minério paga ("Max"). Nunca toca na máquina de gemas.
+    Retorna True se enfileirou alguma."""
+    if not cfg.get('usar_fila_barras'):
+        return False
+    _ir_para_aba('refinery')
+    _rolar_ao_topo(450, 500, 1300)
+    fez = False
+    for chave in ('pao', 'sino'):
+        if stop.is_set():
+            break
+        img = _img_estavel()
+        if img is None:
+            break
+        pos = S.achar_template(img, cfg['maq_' + chave], 0.97, y0=300, y1=1450)
+        if not pos:
+            _log(f"Fila de barras: não achei a máquina '{chave}'; pulando.", q)
+            continue
+        ymax = pos[0][1] + 37                      # botão "Max" fica 37 px abaixo do centro do ícone
+        if _botao_vivo(img, 830, 960, ymax - 38, ymax + 38) < 0.3:
+            continue                               # sem minério para uma barra (ou fila cheia)
+        if cfg.get('simulacao'):
+            _log(f"SIMULAÇÃO Fila de barras: enfileiraria '{chave}' (Max)", q)
+            continue
+        _tap(898, ymax)
+        time.sleep(1.2)
+        _log(f"Fila de barras: '{chave}' enfileirado (Max).", q)
+        fez = True
+    return fez
+
+
 # ----------------------------------------------------------------------------
 # Snowflakes (melhorias que aumentam a renda de flocos)
 # ----------------------------------------------------------------------------
@@ -564,6 +653,7 @@ def _executar(app):
         q.put("Não consegui abrir a interface do evento.")
         return
 
+    _enfileirar_barras(cfg, q, stop)                # transforma o minério acumulado no farm em barras
     limite_dano = cfg['margem_dano']
     while not stop.is_set() and estado['compras'] < cfg['max_compras']:
         if S.cancelar_compra_se_aberta(cfg, q):

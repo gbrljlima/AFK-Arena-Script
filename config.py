@@ -125,6 +125,7 @@ LISTA_EVENTO_NATAL = [
     'Pao.png',
     'Presente.png',
     'Sino.png',      # recurso novo (galho com sino dourado), aparece após o 1º chefe
+    'BolaDourada.png',   # bola DOURADA: recurso dourado (rende 5x), mesmo sprite da bola em ouro com brilhos
 ]
 # O jogo trata o toque na arena ~90px ACIMA do ponto tocado (o círculo de toque aparece
 # acima do dedo). Para acertar um recurso é preciso tocar 90px ABAIXO dele. Flocos de
@@ -151,15 +152,28 @@ IMG_REFINERY = {
     'bola_atk': 'refinery_bola_atk.png', 'bola_hp': 'refinery_bola_hp.png',
     'cookie_atk': 'refinery_cookie_atk.png', 'cookie_crit': 'refinery_cookie_crit.png',
 }
-# Níveis das melhorias que o robô NÃO lê da tela (usados só no modelo) e valores iniciais
+# Ícones (60x60) dos nós do Training que o comprador localiza na tela (a posição varia com o
+# banner de boon pendente e com a rolagem, então os nós são achados por imagem).
+IMG_TREINO = {
+    'vit': 'treino_vit.png', 'str': 'treino_str.png', 'swi': 'treino_swi.png', 'pre': 'treino_pre.png',
+    'shred': 'treino_shred.png', 'fero': 'treino_fero.png', 'weary': 'treino_weary.png',
+    'foot': 'treino_foot.png', 'blood': 'treino_blood.png', 'rec': 'treino_rec.png',
+}
+# Máquinas da Refinery que NÃO têm refino automático (é preciso enfileirar com "Max"):
+# Gingerbread (7 pães -> 1 barra) e Sleigh Bell (5 sinos -> 1 barra). Nunca a de gemas.
+USAR_FILA_BARRAS = True
+IMG_MAQUINAS = {'pao': 'refinery_maq_pao.png', 'sino': 'refinery_maq_sino.png'}
+# Níveis que o modelo usa e o robô NÃO lê da tela (os lidos da tela são atualizados a cada passada)
 NIVEIS_INICIAIS = dict(
-    vit=20, str=13, swi=7, tou=5, pre=5,                 # Training lidas da tela
-    foot=5, keen=10, fero=5, blood=5,                    # Training fixas (não compradas)
-    gem_atk=1, gem_hp=1, gem_ls=1,                       # Refinery (gem_ls é fixo)
-    bola_atk=1, bola_hp=1, cookie_atk=1, cookie_crit=1,
+    vit=22, str=14, swi=8, tou=15, pre=6,                # Training (lidos da tela)
+    foot=5, keen=10, fero=5, blood=5,                    # Training fixos (não comprados)
+    weary=10, shred=5, rec=5,                            # Weary Enemies, Armor Shred, Recovery
+    gem_atk=2, gem_hp=1, gem_ls=1,                       # Refinery (gem_ls é fixo)
+    bola_atk=7, bola_hp=8, cookie_atk=7, cookie_crit=5,
 )
-# Bênçãos ativas: Storm Blade (-0,3 s de ataque), Hawk Eye (+3% crítico) e Iron Hide (+2 armadura)
-BOONS = dict(atime=0.3, crit=0.03, armor=2, atk=4)   # + Whetstone Blessing (+4 de ataque)
+# Bônus fixos: Storm Blade (-0,3 s) + Berserker (-0,25 s) de tempo de ataque, Hawk Eye (+3% crítico),
+# Iron Hide (+2 armadura por nível) e Whetstone Blessing (+4 de ataque)
+BOONS = dict(atime=0.55, crit=0.03, armor=2, atk=4)
 
 # ---------------- Aba Snowflakes: melhorias que aumentam a renda de flocos ----------------
 USAR_FLOCOS = True
@@ -172,5 +186,6 @@ FLOCOS_ACERTO_MANUAL = 0.75
 # Último custo conhecido de cada melhoria (usado quando o botão está escuro e o custo não dá para ler)
 CUSTOS_FLOCOS_INICIAIS = dict(auto=207, taxa=93, dourado=140, mult_dourado=350, arcoiris=500)
 
-# Onda do chefe usada como alvo do modelo (5, 10, 15...). Acima de 10 os valores são extrapolados.
-ONDA_BOSS_ALVO = 15
+# Onda do chefe usada como alvo do modelo (5, 10, 15...). A onda 15 foi confirmada (624 de vida);
+# acima disso os valores são extrapolados. Melhor onda já alcançada: 24, então o próximo chefe é o da 25.
+ONDA_BOSS_ALVO = 25

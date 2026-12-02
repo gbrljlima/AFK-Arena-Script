@@ -134,6 +134,9 @@ class App:
             'custos_flocos': dict(config.CUSTOS_FLOCOS_INICIAIS),
             **{'flocos_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_FLOCOS.items()},
             **{'refinery_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_REFINERY.items()},
+            **{'treino_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_TREINO.items()},
+            **{'maq_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_MAQUINAS.items()},
+            'usar_fila_barras': config.USAR_FILA_BARRAS,
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
         return configs
