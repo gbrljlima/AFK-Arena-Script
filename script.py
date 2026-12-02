@@ -3,9 +3,11 @@
 
 import subprocess
 import os
+import struct
 import time
 import pyautogui
 import sqlite3
+import traceback
 from datetime import date, datetime
 from ppadb.client import Client as AdbClient
 ADB_PORT = 5555 
@@ -13,7 +15,7 @@ ADB_PATH = r"C:\Program Files\BlueStacks_nxt\HD-Adb.exe"
 device = None
 # --- Funções de Inicialização ---
 def abrir_bluestacks(caminho_executavel):
-    """Abre o BlueStacks se ele não estiver rodando."""
+    """Abre o BlueStacks minimizado e sem roubar o foco do usuário."""
     try:
         nome_processo = os.path.basename(caminho_executavel)
         # Verifica se o processo já está em execução
@@ -22,18 +24,76 @@ def abrir_bluestacks(caminho_executavel):
             print("BlueStacks já está em execução.")
             return True
         
-        print("Iniciando BlueStacks...")
-        # Usa Popen para iniciar o programa e não esperar por ele
-        subprocess.Popen([caminho_executavel])
-        print("Aguardando o BlueStacks iniciar completamente (20 segundos)...")
-        time.sleep(20) # Pausa longa para garantir que o emulador carregou
+        print("Iniciando BlueStacks minimizado...")
+        
+        # Configura as propriedades da janela no Windows
+        startup_info = None
+        if os.name == 'nt': # Verifica se é Windows
+            startup_info = subprocess.STARTUPINFO()
+            startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup_info.wShowWindow = 7 # 7 = Abre minimizado e não rouba o foco do PC
+
+        # Usa Popen passando as instruções de janela
+        subprocess.Popen([caminho_executavel], startupinfo=startup_info)
+        
+        print("Aguardando o BlueStacks iniciar completamente (40 segundos)...")
+        time.sleep(40)
         return True
+        
     except FileNotFoundError:
-        print(f"ERRO: Executável do BlueStacks não encontrado em '{caminho_executavel}'. Verifique o caminho no config.py.")
+        print(f"ERRO: Executável não encontrado em '{caminho_executavel}'.")
         return False
     except Exception as e:
         print(f"Erro inesperado ao abrir o BlueStacks: {e}")
         return False
+
+# def fechar_bluestacks():
+#     """Força o encerramento do BlueStacks."""
+#     print("Encerrando o BlueStacks...")
+#     try:
+#         # /F = Força o encerramento (Force)
+#         # /IM = Nome da imagem do processo (Image Name)
+#         # /T = Mata os processos filhos associados (Tree)
+#         subprocess.run(['taskkill', '/F', '/IM', 'HD-Player.exe', '/T'], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+#         print("BlueStacks fechado com sucesso.")
+#     except Exception as e:
+#         print(f"Erro ao tentar fechar o BlueStacks: {e}")
+def fechar_jogo_seguro(nome_pacote):
+    """Fecha apenas o jogo, mantendo o emulador ocioso para garantir o save."""
+    global device
+    
+    if device is not None:
+        try:
+            print("Aguardando o jogo enviar o loot para o servidor (15s)...")
+            time.sleep(15)
+            
+            print("Minimizando o jogo...")
+            device.shell("input keyevent 3")
+            time.sleep(5)
+            
+            print("Matando o processo do jogo no Android...")
+            # Força a parada do jogo. Como o emulador continua aberto, 
+            # o disco virtual vai salvar os arquivos perfeitamente.
+            device.shell(f"am force-stop {nome_pacote}")
+            print("Jogo fechado. O BlueStacks ficará ocioso aguardando o próximo ciclo.")
+            
+        except Exception as e:
+            print(f"Aviso: Falha ao fechar o jogo: {e}")
+    print("Encerrando o BlueStacks...")
+    try:
+        subprocess.run(['taskkill', '/F', '/IM', 'HD-Player.exe', '/T'], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        print("BlueStacks fechado com segurança.")
+    except Exception as e:
+        print(f"Erro ao tentar fechar o BlueStacks: {e}")
+    # A conexão ADB antiga morreu junto com o emulador: força reconectar no próximo comando.
+    device = None
+    # O taskkill é assíncrono: espera o processo sumir de verdade, senão um
+    # abrir_bluestacks() logo em seguida acha que ele "já está em execução".
+    for _ in range(20):
+        lista = subprocess.run(['tasklist'], capture_output=True, text=True).stdout
+        if 'HD-Player.exe' not in lista:
+            break
+        time.sleep(1)
 
 def is_jogo_aberto(nome_pacote):
     print(f"Verificando se '{nome_pacote}' já está em foco...")
@@ -44,9 +104,11 @@ def is_jogo_aberto(nome_pacote):
                 resultado_str = resultado_output.decode('utf-8', 'ignore')
             else:
                 resultado_str = resultado_output
-            if "mCurrentFocus" in resultado_str and nome_pacote in resultado_str:
-                print("Jogo já está em primeiro plano.")
-                return True
+            # Olha só a linha do mCurrentFocus: o pacote pode aparecer em outras janelas sem estar em foco.
+            for linha in resultado_str.splitlines():
+                if "mCurrentFocus" in linha and nome_pacote in linha:
+                    print("Jogo já está em primeiro plano.")
+                    return True
     except Exception as e:
         print(f"Erro ao verificar o foco do jogo: {e}")
     
@@ -59,47 +121,71 @@ def abrir_jogo(nome_pacote):
     
     print(f"Tentando abrir o jogo: {nome_pacote}")
     executar_adb(f"monkey -p {nome_pacote} -c android.intent.category.LAUNCHER 1")
-    print("Aguardando o jogo carregar (40 segundos)...")
-    time.sleep(40)
+    print("Aguardando o jogo carregar (15 segundos)...")
+    time.sleep(15)
 
 # --- Funções de Interação com o ADB ---
 def iniciar_servidor_adb():
     """Garante que o servidor ADB (do BlueStacks) esteja rodando."""
     try:
         # Tenta iniciar o servidor usando o executável específico do BlueStacks
+        subprocess.run([ADB_PATH, "kill-server"], check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         subprocess.run([ADB_PATH, "start-server"], check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         print("Servidor ADB iniciado.")
     except Exception as e:
         print(f"Aviso: Não foi possível iniciar o servidor ADB automaticamente: {e}")
 
 def conectar_device():
-    """Gerencia a conexão com o emulador."""
+    """Gerencia a conexão com o emulador, ignorando dispositivos offline."""
     global device
     client = AdbClient(host="127.0.0.1", port=5037)
     
     try:
-        # Tenta pegar a lista de dispositivos
-        devices = client.devices()
+        # Força desconectar possíveis IPs que ficaram travados no status "offline"
+        subprocess.run([ADB_PATH, "disconnect"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         
-        if not devices:
-            print("Nenhum dispositivo encontrado. Tentando conectar...")
-            # Tenta conectar explicitamente na porta do BlueStacks
-            client.remote_connect("127.0.0.1", ADB_PORT)
-            devices = client.devices()
+        # Conecta no emulador
+        client.remote_connect("127.0.0.1", ADB_PORT)
+        devices = client.devices()
 
-        if devices:
-            # Pega o primeiro dispositivo encontrado
-            device = devices[0]
-            print(f"Dispositivo conectado: {device.serial}")
-            return True
-        else:
-            print("ERRO: Não foi possível conectar ao emulador.")
+        if not devices:
+            print("ERRO: Nenhum dispositivo encontrado após tentar conectar.")
             return False
+
+        # Testa os dispositivos para garantir que estão realmente ONLINE
+        for d in devices:
+            try:
+                # Envia um comando inofensivo apenas para testar a comunicação
+                d.shell("echo 1") 
+                device = d
+                print(f"Dispositivo conectado e ONLINE: {device.serial}")
+                return True
+            except Exception:
+                print(f"Dispositivo {d.serial} está na lista, mas encontra-se offline.")
+                continue # Tenta o próximo dispositivo da lista
+
+        print("ERRO: Não foi possível se comunicar com nenhum emulador online.")
+        device = None
+        return False
             
     except RuntimeError:
-        # Geralmente acontece se o servidor ADB não estiver rodando
+        # Cai aqui se o daemon (servidor) do ADB não estiver rodando
         iniciar_servidor_adb()
-        return conectar_device() # Tenta de novo recursivamente
+        
+        # Tenta conectar apenas mais uma vez após reiniciar o servidor para evitar loop infinito
+        try:
+            client.remote_connect("127.0.0.1", ADB_PORT)
+            devices = client.devices()
+            if devices:
+                d = devices[0]
+                d.shell("echo 1")
+                device = d
+                print(f"Dispositivo conectado na segunda tentativa: {device.serial}")
+                return True
+        except Exception:
+            pass
+            
+        return False
 def executar_adb(comando):
     global device
 
@@ -122,7 +208,7 @@ def clique_no_emulador(x, y):
     y = int(y)
     
     print(f"ADB: Simulando clique em ({x}, {y})")
-    executar_adb(f"input tap {x} {y}")
+    executar_adb(f"input swipe {x} {y} {x} {y} 100")
 
 def clicar_na_base_da_imagem(posicao, offset_y=10):
     if not posicao:
@@ -189,20 +275,29 @@ def salvar_print_vitoria():
         print(f"Erro ao salvar print de vitória: {e}")
 
 # --- Funções de Lógica do Jogo ---
-def procurar_multiplas_imagens(lista_de_caminhos, confianca):
+def procurar_multiplas_imagens(lista_de_caminhos, confianca, grayscale=True):
     screenshot_path = tirar_screenshot_emulador()
     if not screenshot_path:
         return {}
-    
+
     resultados = {}
     for caminho_imagem in lista_de_caminhos:
         try:
-            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, screenshot_path, confidence=confianca)
-        except Exception:
+            # grayscale=True ignora variações de cor; use False quando a cor importa
+            # (ex.: botão Claim ativo = verde, desabilitado = cinza)
+            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, screenshot_path, confidence=confianca, grayscale=grayscale)
+            
+            if resultados[caminho_imagem] is not None:
+                print(f"-> SUCESSO: Imagem '{os.path.basename(caminho_imagem)}' encontrada!")
+                
+        except pyautogui.ImageNotFoundException:
+            # PyAutoGUI mais recente lança esse erro quando simplesmente não acha a imagem (normal)
             resultados[caminho_imagem] = None
         except Exception as e:
-            print(f"ERRO ao processar '{caminho_imagem}': {e}")
+            # Se cair aqui, é um ERRO REAL (ex: falta de OpenCV, caminho da imagem errado, arquivo corrompido)
+            print(f"!!! ERRO CRÍTICO ao processar '{os.path.basename(caminho_imagem)}': {e}")
             resultados[caminho_imagem] = None
+            
     return resultados
 
 def verificar_sucesso_combo(resultados, caminho_fixa, caminhos_raras):
@@ -354,12 +449,12 @@ def jornada_ilusoria(app_instance):
             estado_atual = "PAGINA_DERROTA"
         elif resultados_estado.get(caminho_vitoria):
             status_queue.put("Vitória detectada! Salvando print...")
-            clicar_na_base_da_imagem(resultados_estado.get(caminho_estatistica))
-            time.sleep(3)
-            salvar_print_vitoria()
-            time.sleep(1)
-            clique_no_emulador(92, 11)
-            time.sleep(1)
+            # clicar_na_base_da_imagem(resultados_estado.get(caminho_estatistica))
+            # time.sleep(3)
+            # salvar_print_vitoria()
+            # time.sleep(1)
+            # clique_no_emulador(92, 11)
+            # time.sleep(1)
             clicar_na_base_da_imagem(resultados_estado.get(caminho_vitoria))
             time.sleep(5)
         else:
@@ -390,4 +485,227 @@ def jornada_ilusoria(app_instance):
             time.sleep(3)
         elif estado_atual == "DESCONHECIDO":
             # status_queue.put("Nenhum estado conhecido detectado. Aguardando...")
+            time.sleep(3)
+    status_queue.put("DONE")
+# Ordem das imagens em config.LISTA_OBELISK (usado só para dar nome a cada uma)
+NOMES_OBELISK = ('loja', 'lootbug1', 'lootbug2', 'claim', 'close', 'confirm', 'x')
+
+
+def tamanho_tela():
+    """Lê a resolução REAL da tela atual pelo cabeçalho do PNG do screenshot.
+
+    (`wm size` não serve: no BlueStacks devolve 1920x1080 mesmo com o jogo em retrato.)
+    Padrão 1080x1920 se não conseguir."""
+    try:
+        if device is None:
+            conectar_device()
+        dados = device.screencap()
+        if dados[:8] == b'\x89PNG\r\n\x1a\n':
+            largura, altura = struct.unpack('>II', dados[16:24])
+            return largura, altura
+    except Exception as e:
+        print(f"Aviso: não consegui ler o tamanho da tela: {e}")
+    return 1080, 1920
+
+
+def tela_de_compra_aberta(configs):
+    """True se a folha de compra do Google Play está na tela.
+
+    Duas checagens: janela em foco do pacote com.android.vending (rápida) e, se não
+    pegar, o template do logo "Google Play" no screenshot."""
+    saida = executar_adb("dumpsys window windows")
+    if saida:
+        for linha in str(saida).splitlines():
+            if "mCurrentFocus" in linha and "com.android.vending" in linha:
+                return True
+    achou = procurar_multiplas_imagens([configs['caminho_google_play']], 0.8)
+    return bool(achou.get(configs['caminho_google_play']))
+
+
+def cancelar_compra_se_aberta(configs, status_queue):
+    """Guarda contra compras acidentais: se a folha de compra abriu, cancela com Voltar.
+
+    Nunca desliza o botão de compra. Retorna True se havia uma compra aberta."""
+    if not tela_de_compra_aberta(configs):
+        return False
+    status_queue.put("ATENÇÃO: tela de compra detectada! Cancelando com Voltar...")
+    print("!!! Tela de compra do Google Play detectada; enviando Voltar.")
+    for _ in range(3):
+        executar_adb("input keyevent 4")
+        time.sleep(2)
+        if not tela_de_compra_aberta(configs):
+            break
+    return True
+
+
+def rolar_loja(largura, altura, para_baixo=True):
+    """Rola a loja com um swipe colado na borda esquerda.
+
+    A loja tem cards de compra com dinheiro real ocupando quase toda a largura: um
+    swipe no meio da tela pode ser lido como toque neles. Na borda (x≈1% da largura)
+    só existem rótulos/faixas decorativas."""
+    x = max(3, int(largura * 0.01))
+    topo, base = int(altura * 0.25), int(altura * 0.70)
+    inicio, fim = (base, topo) if para_baixo else (topo, base)
+    executar_adb(f"input swipe {x} {inicio} {x} {fim} 500")
+
+
+def _coletar_claim(img, configs, status_queue, stop_event):
+    """Abre a loja, rola até o Claim e clica. Retorna True se clicou no Claim."""
+    conf = configs['confianca']
+    # O Claim é verde quando ativo e cinza quando em cooldown; em tons de cinza os dois
+    # casam. Por isso as buscas do Claim usam cor e confiança alta.
+    conf_claim = max(conf, 0.8)
+    largura, altura = tamanho_tela()
+    for tentativa in range(1, 4):
+        status_queue.put("Procurando o botão Claim...")
+        tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
+        rolagens = 0
+        while not tela.get(img['claim']) and rolagens < 10 and not stop_event.is_set():
+            rolar_loja(largura, altura)
+            time.sleep(2)  # espera o movimento do swipe terminar
+            if cancelar_compra_se_aberta(configs, status_queue):
+                return False  # algo abriu uma compra: aborta a rotina da loja
+            tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
+            rolagens += 1
+        claim = tela.get(img['claim'])
+        if not claim or stop_event.is_set():
+            return False
+
+        status_queue.put(f"Claim encontrado! Clicando (tentativa {tentativa})...")
+        clicar_na_base_da_imagem(claim)
+        time.sleep(3)
+        if cancelar_compra_se_aberta(configs, status_queue):
+            return False  # o "Claim" era na verdade um botão de compra
+
+        # Pode aparecer um popup de confirmação; se aparecer, confirma.
+        apos = procurar_multiplas_imagens([img['confirm']], conf)
+        apos.update(procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False))
+        if apos.get(img['confirm']):
+            clicar_na_base_da_imagem(apos[img['confirm']])
+            time.sleep(2)
+            apos = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
+        if not apos.get(img['claim']):
+            return True  # o botão sumiu: coleta feita
+        status_queue.put("Claim ainda visível após o clique, tentando de novo...")
+    status_queue.put("Aviso: Claim continuou visível após 3 cliques; seguindo mesmo assim.")
+    return True
+
+
+def obelisk_miner(app_instance):
+    status_queue = app_instance.status_queue
+    try:
+        _obelisk_loop(app_instance)
+    except Exception as e:
+        print(f"ERRO no obelisk_miner: {e}")
+        traceback.print_exc()
+        status_queue.put(f"ERRO: {e}")
+    finally:
+        # Garante que a UI sempre libera o botão Iniciar, mesmo se a thread quebrar.
+        status_queue.put("DONE")
+
+
+def _obelisk_loop(app_instance):
+    status_queue = app_instance.status_queue
+    stop_event = app_instance.stop_event
+    configs = app_instance.get_configs()
+    conf = configs['confianca']
+
+    caminhos = configs['caminhos_obelisk']
+    if len(caminhos) != len(NOMES_OBELISK):
+        raise ValueError("LISTA_OBELISK não bate com NOMES_OBELISK em script.py")
+    img = dict(zip(NOMES_OBELISK, caminhos))
+
+    status_queue.put("Iniciando ambiente...")
+    if not abrir_bluestacks(configs['caminho_bluestacks']):
+        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
+        return
+    abrir_jogo(configs['pacote_obelisk'])
+
+    desconhecidos = 0
+    while not stop_event.is_set():
+        # O estado é recalculado do zero a cada iteração: nada fica "preso" do ciclo anterior.
+        if cancelar_compra_se_aberta(configs, status_queue):
+            time.sleep(2)
+            continue
+        res = procurar_multiplas_imagens(caminhos, conf)
+        time.sleep(1)
+
+        if res.get(img['confirm']):
+            estado = "CONFIRM"
+        elif res.get(img['close']):
+            estado = "CLOSE"
+        elif res.get(img['lootbug1']) or res.get(img['lootbug2']):
+            estado = "LOOTBUG"
+        elif res.get(img['loja']):
+            estado = "LOJA"
+        elif res.get(img['x']):
+            estado = "FECHAR_X"
+        else:
+            estado = "DESCONHECIDO"
+
+        if estado != "DESCONHECIDO":
+            desconhecidos = 0
+
+        if estado in ("CONFIRM", "CLOSE", "FECHAR_X"):
+            chave = {"CONFIRM": "confirm", "CLOSE": "close", "FECHAR_X": "x"}[estado]
+            status_queue.put(f"Fechando popup ({chave})...")
+            clicar_na_base_da_imagem(res.get(img[chave]))
+            time.sleep(3)
+
+        elif estado == "LOOTBUG":
+            status_queue.put("Lootbug encontrado. Clicando...")
+            clicar_na_base_da_imagem(res.get(img['lootbug1']) or res.get(img['lootbug2']))
+            # O X que aparece depois é tratado no próprio loop (estado FECHAR_X).
+            time.sleep(3)
+
+        elif estado == "LOJA":
+            status_queue.put("Na Loja. Clicando...")
+            clicar_na_base_da_imagem(res.get(img['loja']))
+            time.sleep(5)  # espera a loja abrir completamente
+
+            if not _coletar_claim(img, configs, status_queue, stop_event):
+                if stop_event.is_set():
+                    break
+                status_queue.put("Claim não encontrado. Nova tentativa em 1 min...")
+                if stop_event.wait(60):
+                    break
+                continue
+
+            status_queue.put("Fechando o jogo com segurança...")
+            fechar_jogo_seguro(configs['pacote_obelisk'])
+
+            espera_interrompida = False
+            minutos = configs.get('minutos_obelisk', 40)
+            for minuto_atual in range(minutos, 0, -1):
+                status_queue.put(f"Pausa: Retorna em {minuto_atual} min...")
+                if stop_event.wait(60):
+                    espera_interrompida = True
+                    break
+            if espera_interrompida or stop_event.is_set():
+                status_queue.put("Espera cancelada pelo usuário.")
+                break
+
+            status_queue.put("Tempo esgotado! Reabrindo o Obelisk...")
+            if not abrir_bluestacks(configs['caminho_bluestacks']):
+                status_queue.put("ERRO: Falha ao reabrir o BlueStacks.")
+                break
+            abrir_jogo(configs['pacote_obelisk'])
+            time.sleep(10)  # pausa curta só pro jogo voltar à tela inicial
+
+        else:  # DESCONHECIDO
+            desconhecidos += 1
+            # Normal quando a recompensa ainda não está pronta: o Loja.png só casa com o
+            # ícone da loja COM a bolinha de notificação.
+            status_queue.put(f"Aguardando a Loja ficar disponível... ({desconhecidos})")
+            if desconhecidos == 10:
+                # Guarda a tela uma vez por sequência, para conferir os templates (Loja.png etc.)
+                try:
+                    os.makedirs("debug_obelisk", exist_ok=True)
+                    destino = os.path.join("debug_obelisk", f"desconhecida_{datetime.now().strftime('%H-%M-%S')}.png")
+                    with open(destino, "wb") as f:
+                        f.write(device.screencap())
+                    print(f"Tela desconhecida salva em {destino}")
+                except Exception as e:
+                    print(f"Falha ao salvar tela desconhecida: {e}")
             time.sleep(3)

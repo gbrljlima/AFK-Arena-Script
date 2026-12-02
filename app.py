@@ -6,6 +6,7 @@ import os
 import config
 from script import invocacao_ilimitada
 from script import jornada_ilusoria
+from script import obelisk_miner
 import sys
 
 def resource_path(relative_path):
@@ -22,8 +23,19 @@ class App:
         self.root.title("Script")
         self.root.geometry("450x300")
 
+        self.abas = ttk.Notebook(self.root)
+        self.abas.pack(expand=True, fill="both")
+
+        self.frame_invocacao = ttk.Frame(self.abas)
+        self.frame_jornada = ttk.Frame(self.abas)
+        self.frame_obelisk = ttk.Frame(self.abas)
+
+        self.abas.add(self.frame_invocacao, text="Invocação Ilimitada")
+        self.abas.add(self.frame_jornada, text="Jornada Ilusória")
+        self.abas.add(self.frame_obelisk, text="Obelisk Miner")
+
         # --- CRIAÇÃO DOS WIDGETS ---
-        self.fixa_frame = ttk.LabelFrame(root, text="Carta Fixa do Combo")
+        self.fixa_frame = ttk.LabelFrame(self.frame_invocacao, text="Carta Fixa do Combo")
         self.fixa_frame.pack(pady=10, padx=10, fill="x")
         
         self.check_var_fixa = tk.BooleanVar(value=True)
@@ -32,27 +44,35 @@ class App:
         chk_fixa = ttk.Checkbutton(self.fixa_frame, text=nome_amigavel_fixa, variable=self.check_var_fixa)
         chk_fixa.pack(anchor="w", padx=10)
 
-        self.status_label = ttk.Label(root, text="Pronto para iniciar.", font=("Helvetica", 12))
-        self.status_label.pack(pady=10)
+        self.status_jornada_label = tk.Label(self.frame_jornada, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_jornada_label.pack(side='top', pady=10)
+        self.status_invocacao_label = tk.Label(self.frame_invocacao, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_invocacao_label.pack(side='top', pady=10)
+        self.status_obelisk_label = tk.Label(self.frame_obelisk, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_obelisk_label.pack(side='top', pady=10)
 
-        self.count_label = ttk.Label(root, text="Batalhas: 0", font=("Helvetica", 12))
-        self.count_label.pack(pady=10)
-        self.earlier_count_label = ttk.Label(root, text="Ultima tentativa: 0", font=("Helvetica", 12))
-        self.earlier_count_label.pack(pady=20)
+        self.start_invocacao_button = ttk.Button(self.frame_invocacao, text="Iniciar", command=self.start_automation)
+        self.start_invocacao_button.pack(side="left", padx=5, pady=5)
+        self.start_jornada_button = ttk.Button(self.frame_jornada, text="Iniciar Jornada", command=self.start_automation_jornada)
+        self.start_jornada_button.pack(padx=5, pady=10)
+        self.start_obelisk_button = ttk.Button(self.frame_obelisk, text="Iniciar obelisk", command=self.start_automation_obelisk)
+        self.start_obelisk_button.pack(padx=5, pady=10)
+
+        self.count_label = ttk.Label(self.frame_jornada, text="Batalhas: 0", font=("Helvetica", 12))
+        self.count_label.pack(pady=20)
+        self.earlier_count_label = ttk.Label(self.frame_jornada, text="Ultima tentativa: 0", font=("Helvetica", 12))
+        self.earlier_count_label.pack(pady=5)
         
         button_frame = ttk.Frame(root)
         button_frame.pack(pady=5)
-        self.start_button = ttk.Button(button_frame, text="Iniciar", command=self.start_automation)
-        self.start_button.pack(side="left", padx=5)
-        self.start_jornada_button = ttk.Button(button_frame, text="Iniciar Jornada", command=self.start_automation_jornada)
-        self.start_jornada_button.pack(side="left", padx=5)
         self.stop_button = ttk.Button(button_frame, text="Parar", command=self.stop_automation, state="disabled")
-        self.stop_button.pack(side="left", padx=5)
+        self.stop_button.pack(side="bottom", padx=5)
         
 
         # --- Ferramentas de Comunicação ---
         self.status_queue = queue.Queue()
         self.count_queue = queue.Queue()
+        self.current_count = 0
         self.stop_event = threading.Event()
         self.automation_thread = None
         self.process_queue()
@@ -64,6 +84,8 @@ class App:
         raras_eu_quero = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_NOME_DESEJO]
         caminhos_botoes = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_BOTOES]
         caminhos_jornada = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_JORNADA]
+        caminhos_obelisk = [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_OBELISK]
+        
 
         configs = {
             'pasta_imagens': config.PASTA_IMAGENS,
@@ -78,13 +100,19 @@ class App:
             'arquivo_db': config.ARQUIVO_DB,
             'caminho_bluestacks': config.CAMINHO_BLUESTACKS,
             'pacote_jogo': config.PACOTE_JOGO,
+            'pacote_obelisk': config.PACOTE_OBELISK,
             'caminhos_jornada': caminhos_jornada,
+            'caminhos_obelisk': caminhos_obelisk,
+            'minutos_obelisk': config.MINUTOS_OBELISK,
+            'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
         return configs
 
     def start_automation(self):
-        self.stop_event.clear()
-        self.start_button.config(state="disabled")
+        # Event novo a cada execução: uma thread antiga ainda parada num sleep
+        # continua com o Event antigo (já "set") e não é ressuscitada.
+        self.stop_event = threading.Event()
+        self.start_invocacao_button.config(state="disabled")
         self.stop_button.config(state="normal")
         
         self.automation_thread = threading.Thread(
@@ -95,7 +123,9 @@ class App:
         self.automation_thread.start()
 
     def start_automation_jornada(self):
-        self.stop_event.clear()
+        # Event novo a cada execução: uma thread antiga ainda parada num sleep
+        # continua com o Event antigo (já "set") e não é ressuscitada.
+        self.stop_event = threading.Event()
         self.start_jornada_button.config(state="disabled")
         self.stop_button.config(state="normal")
         
@@ -106,30 +136,72 @@ class App:
         )
         self.automation_thread.start()
 
+    def start_automation_obelisk(self):
+        # Event novo a cada execução: uma thread antiga ainda parada num sleep
+        # continua com o Event antigo (já "set") e não é ressuscitada.
+        self.stop_event = threading.Event()
+        self.start_obelisk_button.config(state="disabled")
+        self.stop_button.config(state="normal")
+        
+        self.automation_thread = threading.Thread(
+            target=obelisk_miner,
+            args=(self,),
+            daemon=True
+        )
+        self.automation_thread.start()
+
     def stop_automation(self):
         self.stop_event.set()
-        self.start_jornada_button.config(state="enabled")
+        self.start_jornada_button.config(state="normal")
+        self.start_obelisk_button.config(state="normal")
+        self.start_invocacao_button.config(state="normal")
         self.stop_button.config(state="disabled")
-        self.status_label.config(text="Script Parado")
-        tries = self.count_queue.get_nowait();
-        self.earlier_count_label.config(text=f"Ultima tentativa: {tries}")
+
+        self.status_jornada_label.config(text="Script Parado")
+        self.status_invocacao_label.config(text="Script Parado")
+        self.status_obelisk_label.config(text="Script Parado")
+
+        self.earlier_count_label.config(text=f"Ultima tentativa: {self.current_count}")
         print(f"Botão Parar ativado")
 
     def process_queue(self):
+        # 1. Processa todas as mensagens de STATUS de forma independente
         try:
-            message = self.status_queue.get_nowait()
-            count = self.count_queue.get_nowait()
-            if message == "DONE":
-                self.start_button.config(state="normal")
-                self.stop_button.config(state="disabled")
-                self.status_label.config(text="Tarefa finalizada.")
-            else:
-                self.status_label.config(text=message)
-                self.count_label.config(text=f"Batalhas: {count}")
+            while True: # O while garante que ele leia todas as mensagens se chegarem várias juntas
+                message = self.status_queue.get_nowait()
+                
+                if message == "DONE":
+                    self.start_invocacao_button.config(state="normal")
+                    self.start_jornada_button.config(state="normal")
+                    self.start_obelisk_button.config(state="normal")
+                    self.stop_button.config(state="disabled")
+                    
+                    self.status_invocacao_label.config(text="Tarefa finalizada.")
+                    self.status_jornada_label.config(text="Tarefa finalizada.")
+                    self.status_obelisk_label.config(text="Tarefa finalizada.")
+                    
+                    self.stop_event.set()
+                else:
+                    if 'disabled' in self.start_jornada_button.state():
+                        self.status_jornada_label.config(text=message)
+                    elif 'disabled' in self.start_invocacao_button.state():
+                        self.status_invocacao_label.config(text=message)
+                    elif 'disabled' in self.start_obelisk_button.state():
+                        self.status_obelisk_label.config(text=message)
         except queue.Empty:
-            pass
-        finally:
-            self.root.after(100, self.process_queue)
+            pass # Se não tiver status novo, não tem problema
+
+        # 2. Processa os números do CONTADOR separadamente
+        try:
+            while True:
+                count = self.count_queue.get_nowait()
+                self.current_count = count
+                self.count_label.config(text=f"Batalhas/Ciclos: {count}")
+        except queue.Empty:
+            pass # Se não tiver contagem nova, não tem problema
+
+        # 3. Agenda a próxima verificação
+        self.root.after(100, self.process_queue)
 
 
 if __name__ == '__main__':

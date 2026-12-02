@@ -1,0 +1,8 @@
+# Python
+__pycache__/
+*.pyc
+
+# Gerados em execução
+screenshot.png
+prints_vitorias/
+debug_obelisk/
