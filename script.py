@@ -715,7 +715,7 @@ def _obelisk_loop(app_instance):
 
 # ===================== Evento de Natal (Obelisk Miner) =====================
 # Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
-NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao')
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino')
 _cache_templates = {}
 
 
@@ -847,6 +847,9 @@ def _evento_natal_loop(app_instance):
         # 3) Recursos parados (bolas e copos): ~90 px abaixo do item.
         itens = [('bola', p) for p in achar_template(img, ev['bola'], 0.8, y0=366, y1=1425)]
         itens += [('leite', p) for p in achar_template(img, ev['leite'], 0.8, y0=366, y1=1425)]
+        itens += [('pao', p) for p in achar_template(img, ev['pao'], 0.8, y0=366, y1=1425)]
+        itens += [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
+        itens += [('sino', p) for p in achar_template(img, ev['sino'], 0.8, y0=366, y1=1425)]
         # Só itens cuja posição tocada (y + offset) fica dentro da arena.
         itens = [i for i in itens if 400 <= i[1][1] <= 1300]
 

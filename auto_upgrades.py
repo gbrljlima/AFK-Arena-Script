@@ -89,14 +89,24 @@ def ler_nivel(crop):
 # ----------------------------------------------------------------------------
 # Modelo da luta (validado contra os stats do painel do jogador)
 # ----------------------------------------------------------------------------
-BOSS = dict(hp=444, atk=17, armor=1, acc=10, dodge=5, crit=0.10, cdmg=2.5, atime=1.20)  # Snow King, onda 10
+import config as _config
+
+
+def boss_da_onda(onda):
+    """Snow King na onda `onda`. Medido nas ondas 5 (264 de vida, ataque 9) e 10 (444, ataque 17):
+    a vida cresce 36 por onda e o ataque 1,6 por onda. Valores para ondas > 10 são EXTRAPOLAÇÃO."""
+    return dict(hp=264 + 36 * (onda - 5), atk=round(9 + 1.6 * (onda - 5)), armor=1, acc=10, dodge=5,
+                crit=0.10, cdmg=2.5, atime=1.20)
+
+
+BOSS = boss_da_onda(getattr(_config, 'ONDA_BOSS_ALVO', 10))
 
 
 def stats(niv, boons):
     return dict(
         hp=90 + 4 * niv['vit'] + 15 * niv['gem_hp'] + 4 * niv['bola_hp'],
-        atk=8 + niv['str'] + 5 * niv['gem_atk'] + niv['bola_atk'] + 2 * niv['cookie_atk'],
-        armor=2 + niv['tou'],
+        atk=8 + niv['str'] + 5 * niv['gem_atk'] + niv['bola_atk'] + 2 * niv['cookie_atk'] + boons.get('atk', 0),
+        armor=2 + niv['tou'] + boons.get('armor', 0),
         atime=2.0 - 0.02 * niv['swi'] - boons.get('atime', 0.3),
         crit=0.10 + 0.01 * niv['pre'] + 0.01 * niv['cookie_crit'] + boons.get('crit', 0.03),
         cdmg=2.0 + 0.05 * niv['fero'],
@@ -189,6 +199,13 @@ def _botao_vivo(img, x0, x1, y0, y1):
     return float(((r > 140) & (g < 80) & (b < 90)).mean())
 
 
+def _botao_laranja(img, x0, x1, y0, y1):
+    """Fração laranja do botão: o jogo pede 'confirmar' em compras de gema (segundo toque)."""
+    reg = img[y0:y1, x0:x1].astype(int)
+    b, g, r = reg[..., 0], reg[..., 1], reg[..., 2]
+    return float(((r > 200) & (g > 100) & (g < 180) & (b < 90)).mean())
+
+
 def _ir_para_aba(nome):
     _tap(ABAS[nome], ABA_Y)
     time.sleep(1.6)
@@ -263,16 +280,25 @@ def _passada_training(cfg, niv, boons, estado, q, stop):
         if nivel[0] >= nmax or vivo < 0.3:
             continue
         g = ganho_efetivo(niv, chave, boons)
-        candidatos.append((g / custo, chave, (x, y), custo, nivel[0], g))
+        candidatos.append((g / custo, chave, (x, y), custo, nivel[0], g, nmax))
     if not candidatos:
         return False
     candidatos.sort(reverse=True)
-    razao, chave, (x, y), custo, nv, g = candidatos[0]
-    _tap(x, y)                              # reseleciona o nó vencedor
-    time.sleep(0.9)
-    nivel, custo2, vivo = _ler_no_training()
-    if nivel is None or nivel[0] != nv or vivo < 0.3:
-        _log(f"Training {chave}: estado mudou antes da compra; abortando esta rodada.")
+    razao, chave, (x, y), custo, nv, g, nmax = candidatos[0]
+    # Reseleciona o nó vencedor e SÓ segue se o painel for mesmo dele: nível, nível máximo e custo
+    # iguais aos lidos antes (bug antigo: o toque falhava e a compra caía em outro nó).
+    selecionado = False
+    for _ in range(3):
+        _tap(x, y)
+        time.sleep(1.0)
+        nivel, custo2, vivo = _ler_no_training()
+        if (nivel is not None and nivel[1] == nmax and nivel[0] == nv
+                and custo2 == custo and vivo >= 0.3):
+            selecionado = True
+            break
+    if not selecionado:
+        _log(f"Training {chave}: não consegui reselecionar o nó (painel mostra nível={nivel}, custo={custo2}); "
+             f"abortando esta rodada sem comprar.", q)
         return False
     if cfg.get('simulacao'):
         _log(f"SIMULAÇÃO Training {chave}: compraria nível {nv} -> {nv + 1} por {custo} moedas "
@@ -284,7 +310,7 @@ def _passada_training(cfg, niv, boons, estado, q, stop):
     _tap(865, 1485)                         # botão de custo
     time.sleep(1.0)
     novo, _, _ = _ler_no_training()
-    if novo is not None and novo[0] == nv + 1:
+    if novo is not None and novo[1] == nmax and novo[0] == nv + 1:
         niv[chave] = nv + 1
         estado['compras'] += 1
         _log(f"COMPRA Training {chave}: nível {nv} -> {nv + 1} por {custo} moedas "
@@ -397,8 +423,12 @@ def _passada_refinery(cfg, niv, boons, estado, q, stop):
                 comprou_algo = True
                 continue
             _tap(895, y)
-            time.sleep(1.0)
+            time.sleep(0.7)
             img = _img_estavel()
+            if _botao_laranja(img, 830, 960, y - 38, y + 38) > 0.3:      # pediu confirmação
+                _tap(895, y)
+                time.sleep(1.0)
+                img = _img_estavel()
             y2 = _achar_linha(img, cfg, chave)
             novo = _ler_linha_refinery(img, y2)[0] if y2 is not None else None
             if novo is not None and novo[0] == nv + 1:
@@ -412,6 +442,92 @@ def _passada_refinery(cfg, niv, boons, estado, q, stop):
                 _log(f"Refinery {chave}: a compra não foi confirmada (nível lido: {novo}); "
                      f"bloqueado nesta execução.", q)
     return comprou_algo
+
+
+# ----------------------------------------------------------------------------
+# Snowflakes (melhorias que aumentam a renda de flocos)
+# ----------------------------------------------------------------------------
+FLOCOS = {'auto': 25, 'taxa': 20, 'dourado': 15, 'mult_dourado': 10, 'arcoiris': 10}
+
+
+def renda_flocos(n, manual):
+    """Flocos por unidade de tempo (relativo): taxa de queda x valor médio por floco x fração pega.
+    Dourado: chance 2%/nível, vale (5+nível)x. Arco-íris: chance 1%/nível, vale 30x.
+    Captura automática: 4%/nível; o resto é pego pelo robô com probabilidade `manual`."""
+    taxa = 1 + 0.05 * n['taxa']
+    ev = 1 + 0.02 * n['dourado'] * (4 + n['mult_dourado']) + 0.01 * n['arcoiris'] * 29
+    auto = min(1.0, 0.04 * n['auto'])
+    pega = auto + (1 - auto) * manual
+    return taxa * ev * pega
+
+
+def _passada_flocos(cfg, niv_f, custos, estado, q, stop):
+    """Compra a melhoria de renda de flocos com melhor retorno (ganho de renda por floco gasto).
+    Se a melhor ainda não está acessível, espera juntar (não gasta nas piores). True se comprou."""
+    if estado['compras'] >= cfg['max_compras']:
+        return False
+    _ir_para_aba('snowflakes')
+    _rolar_ao_topo(450, 500, 1300)
+    img = _img_estavel()
+    if img is None:
+        return False
+    linhas = {}
+    for chave, nmax in FLOCOS.items():
+        y = _achar_linha_flocos(img, cfg, chave)
+        if y is None:
+            continue
+        nivel, custo, vivo = _ler_linha_refinery(img, y)
+        if nivel is None or nivel[1] != nmax or (vivo >= 0.3 and custo is None):
+            _log(f"Flocos {chave}: leitura inesperada (nível={nivel}, custo={custo}); ignorado.")
+            continue
+        niv_f[chave] = nivel[0]
+        if vivo >= 0.3:
+            custos[chave] = custo
+        linhas[chave] = (y, vivo >= 0.3, nivel[0] >= nmax)
+    base = renda_flocos(niv_f, cfg['flocos_manual'])
+    opcoes = []
+    for chave, (y, vivo, maximo) in linhas.items():
+        if maximo or chave in estado['bloqueados'] or chave not in custos:
+            continue
+        n2 = dict(niv_f)
+        n2[chave] += 1
+        ganho = renda_flocos(n2, cfg['flocos_manual']) / base - 1
+        opcoes.append((ganho / custos[chave], chave, y, vivo, custos[chave], ganho))
+    if not opcoes:
+        return False
+    opcoes.sort(reverse=True)
+    roi, chave, y, vivo, custo, ganho = opcoes[0]
+    if not vivo:
+        _log(f"Flocos: melhor opção é '{chave}' (+{ganho:.1%} de renda por {custo} flocos), "
+             f"ainda não acessível; juntando flocos.", q)
+        return False
+    if cfg.get('simulacao'):
+        _log(f"SIMULAÇÃO Flocos {chave}: compraria nível {niv_f[chave]} -> {niv_f[chave] + 1} por {custo} flocos "
+             f"(+{ganho:.1%} de renda)", q)
+        niv_f[chave] += 1
+        estado['compras'] += 1
+        estado['bloqueados'].add(chave)
+        return True
+    nv = niv_f[chave]
+    _tap(895, y)
+    time.sleep(1.0)
+    img = _img_estavel()
+    y2 = _achar_linha_flocos(img, cfg, chave)
+    novo = _ler_linha_refinery(img, y2)[0] if y2 is not None else None
+    if novo is not None and novo[0] == nv + 1:
+        niv_f[chave] = nv + 1
+        estado['compras'] += 1
+        _log(f"COMPRA Flocos {chave}: nível {nv} -> {nv + 1} por {custo} flocos "
+             f"(+{ganho:.1%} de renda de flocos)", q)
+        return True
+    estado['bloqueados'].add(chave)
+    _log(f"Flocos {chave}: a compra não foi confirmada (nível lido: {novo}); bloqueado nesta execução.", q)
+    return False
+
+
+def _achar_linha_flocos(img, cfg, chave):
+    pos = S.achar_template(img, cfg['flocos_' + chave], 0.985, y0=200, y1=1620)
+    return pos[0][1] if pos else None
 
 
 # ----------------------------------------------------------------------------
@@ -436,6 +552,8 @@ def _executar(app):
     niv = dict(cfg['niveis_iniciais'])
     boons = cfg['boons']
     estado = {'compras': 0, 'bloqueados': set()}
+    niv_f = dict(auto=9, taxa=10, dourado=1, mult_dourado=1, arcoiris=0)      # lidos da tela a cada passada
+    custos_f = dict(cfg.get('custos_flocos', {}))
 
     q.put("Iniciando ambiente...")
     if not S.abrir_bluestacks(cfg['caminho_bluestacks']):
@@ -454,6 +572,9 @@ def _executar(app):
         if stop.is_set():
             break
         comprou |= _passada_training(cfg, niv, boons, estado, q, stop)
+        if cfg.get('usar_flocos') and not stop.is_set():
+            while _passada_flocos(cfg, niv_f, custos_f, estado, q, stop) and not stop.is_set():
+                comprou = True
         P = stats(niv, boons)
         d = dano_esperado(P)
         q.put(f"Dano esperado no chefe: {d:.0f} de {P['hp']:.0f} de vida | compras: {estado['compras']}")

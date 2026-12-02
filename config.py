@@ -122,6 +122,9 @@ LISTA_EVENTO_NATAL = [
     'Leite.png',
     'EventoNatal.png',
     'BotaoEvento.png',
+    'Pao.png',
+    'Presente.png',
+    'Sino.png',      # recurso novo (galho com sino dourado), aparece após o 1º chefe
 ]
 # O jogo trata o toque na arena ~90px ACIMA do ponto tocado (o círculo de toque aparece
 # acima do dedo). Para acertar um recurso é preciso tocar 90px ABAIXO dele. Flocos de
@@ -155,5 +158,19 @@ NIVEIS_INICIAIS = dict(
     gem_atk=1, gem_hp=1, gem_ls=1,                       # Refinery (gem_ls é fixo)
     bola_atk=1, bola_hp=1, cookie_atk=1, cookie_crit=1,
 )
-# Bênçãos ativas: Storm Blade (-0,3 s de ataque) e Hawk Eye (+3% crítico)
-BOONS = dict(atime=0.3, crit=0.03)
+# Bênçãos ativas: Storm Blade (-0,3 s de ataque), Hawk Eye (+3% crítico) e Iron Hide (+2 armadura)
+BOONS = dict(atime=0.3, crit=0.03, armor=2, atk=4)   # + Whetstone Blessing (+4 de ataque)
+
+# ---------------- Aba Snowflakes: melhorias que aumentam a renda de flocos ----------------
+USAR_FLOCOS = True
+IMG_FLOCOS = {
+    'auto': 'flocos_auto.png', 'taxa': 'flocos_taxa.png', 'dourado': 'flocos_dourado.png',
+    'mult_dourado': 'flocos_mult_dourado.png', 'arcoiris': 'flocos_arcoiris.png',
+}
+# Fração dos flocos que o robô pega sozinho tocando (além da captura automática do jogo)
+FLOCOS_ACERTO_MANUAL = 0.75
+# Último custo conhecido de cada melhoria (usado quando o botão está escuro e o custo não dá para ler)
+CUSTOS_FLOCOS_INICIAIS = dict(auto=207, taxa=93, dourado=140, mult_dourado=350, arcoiris=500)
+
+# Onda do chefe usada como alvo do modelo (5, 10, 15...). Acima de 10 os valores são extrapolados.
+ONDA_BOSS_ALVO = 15

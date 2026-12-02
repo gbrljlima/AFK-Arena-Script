@@ -129,6 +129,10 @@ class App:
             'usar_gema': config.USAR_BARRAS_DE_GEMA,
             'niveis_iniciais': dict(config.NIVEIS_INICIAIS),
             'boons': dict(config.BOONS),
+            'usar_flocos': config.USAR_FLOCOS,
+            'flocos_manual': config.FLOCOS_ACERTO_MANUAL,
+            'custos_flocos': dict(config.CUSTOS_FLOCOS_INICIAIS),
+            **{'flocos_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_FLOCOS.items()},
             **{'refinery_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_REFINERY.items()},
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
