@@ -131,3 +131,29 @@ OFFSET_TOQUE_ARENA = 90
 IMG_GOOGLE_PLAY = 'GooglePlay.png'
 # Minutos de pausa entre coletas do Obelisk Miner
 MINUTOS_OBELISK = 40
+# ---------------- Comprador automático de melhorias (Training + Refinery) ----------------
+# Máximo de compras por execução (trava de segurança)
+MAX_COMPRAS_POR_EXECUCAO = 30
+# Para de comprar quando o dano esperado no Snow King (onda 10) cair a esta fração da vida
+MARGEM_DANO_ALVO = 0.40
+# Gasta barras de gema já refinadas (só em dano/vida). Nunca refina gemas.
+USAR_BARRAS_DE_GEMA = True
+# Banco de dígitos da fonte do jogo (OCR) e rótulos das abas do evento
+IMG_DIGITOS = 'digitos_painel.npz'
+IMG_TAB_SNOWFLAKES = 'TabSnowflakes.png'
+IMG_TAB_REWARDS = 'TabRewards.png'
+# Templates das linhas da Refinery que o comprador usa
+IMG_REFINERY = {
+    'gem_atk': 'refinery_gem_atk.png', 'gem_hp': 'refinery_gem_hp.png',
+    'bola_atk': 'refinery_bola_atk.png', 'bola_hp': 'refinery_bola_hp.png',
+    'cookie_atk': 'refinery_cookie_atk.png', 'cookie_crit': 'refinery_cookie_crit.png',
+}
+# Níveis das melhorias que o robô NÃO lê da tela (usados só no modelo) e valores iniciais
+NIVEIS_INICIAIS = dict(
+    vit=20, str=13, swi=7, tou=5, pre=5,                 # Training lidas da tela
+    foot=5, keen=10, fero=5, blood=5,                    # Training fixas (não compradas)
+    gem_atk=1, gem_hp=1, gem_ls=1,                       # Refinery (gem_ls é fixo)
+    bola_atk=1, bola_hp=1, cookie_atk=1, cookie_crit=1,
+)
+# Bênçãos ativas: Storm Blade (-0,3 s de ataque) e Hawk Eye (+3% crítico)
+BOONS = dict(atime=0.3, crit=0.03)

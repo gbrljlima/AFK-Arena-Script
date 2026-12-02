@@ -1,0 +1,467 @@
+# auto_upgrades.py
+# Comprador automático de melhorias do evento de Natal (Training + Refinery).
+#
+# Como decide: calcula, com um modelo da luta contra o Snow King da onda 10, quanto de
+# "vida efetiva" cada nível extra de cada melhoria adiciona POR unidade de custo, e compra a
+# melhor que dá para pagar. Lê níveis e custos da tela (OCR com a fonte do jogo) e confere o
+# resultado de cada compra. Só mexe em uma lista fixa de melhorias (WHITELIST abaixo).
+#
+# Importante: tudo aqui usa moedas/barras do próprio evento. Gemas só são gastas se já
+# estiverem refinadas em barras de gema (este módulo NUNCA refina gemas).
+
+import os
+import time
+import traceback
+from datetime import datetime
+
+import cv2
+import numpy as np
+
+import script as S
+
+# ----------------------------------------------------------------------------
+# OCR (fonte do jogo: glifos de 12x22 px; "/" tem ~14x28; "v" de "Lv" ~14x16)
+# ----------------------------------------------------------------------------
+_BANCO = {}
+
+
+def carregar_banco(caminho):
+    global _BANCO
+    z = np.load(caminho)
+    _BANCO = {k: z[k] for k in z.files}
+
+
+def _componentes(crop):
+    g = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    _, m = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    comps = sorted((tuple(int(v) for v in st[i][:4]) for i in range(1, n) if st[i][4] > 6),
+                   key=lambda s: s[0])
+    return m, comps
+
+
+def _classificar(m, caixa):
+    x, y, w, h = caixa
+    gl = cv2.resize(m[y:y + h, x:x + w], (12, 22), interpolation=cv2.INTER_NEAREST).astype(int)
+    melhor = (10 ** 9, '?')
+    for ch, ts in _BANCO.items():
+        for t in ts:
+            dist = int(np.abs(gl - t.astype(int)).sum()) // 255
+            if dist < melhor[0]:
+                melhor = (dist, ch)
+    return melhor
+
+
+def _digitos(m, comps):
+    out = ''
+    for c in comps:
+        if not (20 <= c[3] <= 24 and c[2] <= 13):
+            continue
+        dist, ch = _classificar(m, c)
+        if dist > 70:       # glifo desconhecido: não arrisca
+            return None
+        out += ch
+    return out or None
+
+
+def ler_numero(crop):
+    m, comps = _componentes(crop)
+    s = _digitos(m, comps)
+    return int(s) if s else None
+
+
+def ler_nivel(crop):
+    """Lê 'a/b' (opcionalmente precedido de 'Lv'). Retorna (a, b) ou None."""
+    m, comps = _componentes(crop)
+    for i, c in enumerate(comps):                       # descarta 'L' e 'v'
+        if 14 <= c[3] <= 18 and c[2] >= 12:
+            comps = comps[i + 1:]
+            break
+    barra = next((i for i, c in enumerate(comps) if c[3] >= 25), None)
+    if barra is None:
+        return None
+    a, b = _digitos(m, comps[:barra]), _digitos(m, comps[barra + 1:])
+    if a is None or b is None:
+        return None
+    return int(a), int(b)
+
+
+# ----------------------------------------------------------------------------
+# Modelo da luta (validado contra os stats do painel do jogador)
+# ----------------------------------------------------------------------------
+BOSS = dict(hp=444, atk=17, armor=1, acc=10, dodge=5, crit=0.10, cdmg=2.5, atime=1.20)  # Snow King, onda 10
+
+
+def stats(niv, boons):
+    return dict(
+        hp=90 + 4 * niv['vit'] + 15 * niv['gem_hp'] + 4 * niv['bola_hp'],
+        atk=8 + niv['str'] + 5 * niv['gem_atk'] + niv['bola_atk'] + 2 * niv['cookie_atk'],
+        armor=2 + niv['tou'],
+        atime=2.0 - 0.02 * niv['swi'] - boons.get('atime', 0.3),
+        crit=0.10 + 0.01 * niv['pre'] + 0.01 * niv['cookie_crit'] + boons.get('crit', 0.03),
+        cdmg=2.0 + 0.05 * niv['fero'],
+        dodge=5 + niv['foot'],
+        acc=niv['keen'],
+        ls_ch=0.003 * niv['blood'] + 0.003 * niv['gem_ls'],
+        ls_amt=0.10,
+    )
+
+
+def _acerto(acc, dodge):
+    return min(1.0, max(0.0, 1 - max(0, dodge - acc) / 100))
+
+
+def dano_esperado(P, B=BOSS):
+    dp = max(1, P['atk'] - B['armor'])
+    mp = dp * (1 + P['crit'] * (P['cdmg'] - 1))
+    dps = mp * _acerto(P['acc'], B['dodge']) / P['atime']
+    t = B['hp'] / dps
+    db = max(1, B['atk'] - P['armor'])
+    mb = db * (1 + B['crit'] * (B['cdmg'] - 1))
+    ataques = t / B['atime'] * _acerto(B['acc'], P['dodge'])
+    cura = (t / P['atime']) * P['ls_ch'] * P['ls_amt'] * mp
+    return ataques * mb - cura
+
+
+def ganho_efetivo(niv, chave, boons):
+    """Vida efetiva ganha ao subir 1 nível de `chave` (dano evitado + vida extra)."""
+    p0 = stats(niv, boons)
+    n2 = dict(niv)
+    n2[chave] += 1
+    p1 = stats(n2, boons)
+    return (dano_esperado(p0) - dano_esperado(p1)) + (p1['hp'] - p0['hp'])
+
+
+# ----------------------------------------------------------------------------
+# Telas
+# ----------------------------------------------------------------------------
+ABA_Y = 1675
+ABAS = {'fight': 140, 'refinery': 340, 'training': 540, 'snowflakes': 740, 'rewards': 940}
+
+# Training: (chave, posição do nó na tela após rolar ao topo, nível máximo esperado)
+TRAINING = [
+    ('vit', (540, 680), 30),
+    ('str', (340, 920), 20),
+    ('swi', (740, 920), 20),
+    ('tou', (240, 1160), 15),
+    ('pre', (840, 1160), 25),
+]
+# Refinery: chave -> (modelo/pool de barra, nível máximo esperado)
+REFINERY = {
+    'gem_atk': ('gem', 10), 'gem_hp': ('gem', 10),
+    'bola_atk': ('bola', 15), 'bola_hp': ('bola', 15),
+    'cookie_atk': ('cookie', 10), 'cookie_crit': ('cookie', 15),
+}
+
+
+def _log(msg, q=None):
+    linha = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+    print(linha)
+    try:
+        with open('auto_upgrades_log.txt', 'a', encoding='utf-8') as f:
+            f.write(linha + '\n')
+    except OSError:
+        pass
+    if q is not None:
+        q.put(msg)
+
+
+def _tap(x, y, ms=100):
+    S.toque_longo(x, y, ms=ms)
+
+
+def _img_estavel(tentativas=6):
+    """Screenshot só depois que a tela parou de se mover (evita ler durante rolagem/animação)."""
+    ant = S.screenshot_array()
+    for _ in range(tentativas):
+        time.sleep(0.3)
+        img = S.screenshot_array()
+        if ant is not None and img is not None and np.abs(img[200:1620].astype(int) - ant[200:1620].astype(int)).mean() < 1.0:
+            return img
+        ant = img
+    return ant
+
+
+def _botao_vivo(img, x0, x1, y0, y1):
+    """Fração de pixels vermelho-vivo do botão de custo (~0,79 se dá para pagar; 0 se não)."""
+    reg = img[y0:y1, x0:x1].astype(int)
+    b, g, r = reg[..., 0], reg[..., 1], reg[..., 2]
+    return float(((r > 140) & (g < 80) & (b < 90)).mean())
+
+
+def _ir_para_aba(nome):
+    _tap(ABAS[nome], ABA_Y)
+    time.sleep(1.6)
+
+
+def _rolar_ao_topo(x, y0, y1, vezes=5):
+    for _ in range(vezes):
+        S.executar_adb(f"input swipe {x} {y0} {x} {y1} 300")
+        time.sleep(0.45)
+    time.sleep(0.6)
+
+
+def _garantir_evento(cfg, q, stop):
+    """Garante que a interface do evento (abas Fight/Refinery/...) está aberta."""
+    for _ in range(8):
+        if stop.is_set():
+            return False
+        img = S.screenshot_array()
+        if img is None:
+            time.sleep(2)
+            continue
+        if (S.achar_template(img, cfg['tab_snowflakes'], 0.85, y0=1700, y1=1780)
+                or S.achar_template(img, cfg['tab_rewards'], 0.85, y0=1700, y1=1780)):
+            return True
+        botao = S.achar_template(img, cfg['botao_evento'], 0.85)
+        if botao:
+            _log("Abrindo o evento...", q)
+            _tap(botao[0][0], botao[0][1])
+            time.sleep(3)
+        else:
+            q.put("Aguardando o mapa principal ou o evento...")
+            time.sleep(2)
+    return False
+
+
+# ----------------------------------------------------------------------------
+# Training
+# ----------------------------------------------------------------------------
+def _ler_no_training(img=None):
+    """Lê (nível, custo, fração viva do botão) do painel do nó selecionado, com retentativas."""
+    for _ in range(3):
+        im = img if img is not None else _img_estavel()
+        nivel = ler_nivel(im[1371:1409, 560:712])
+        vivo = _botao_vivo(im, 750, 985, 1450, 1520)
+        custo = ler_numero(im[1453:1511, 865:1000]) if vivo >= 0.3 else 0   # sem botão aceso, custo é irrelevante
+        if nivel is not None and custo is not None:
+            break
+        img = None
+        time.sleep(0.5)
+    return nivel, custo, vivo
+
+
+def _passada_training(cfg, niv, boons, estado, q, stop):
+    """Compra a melhor melhoria do Training que der para pagar. Retorna True se comprou."""
+    if estado['compras'] >= cfg['max_compras']:
+        return False
+    _ir_para_aba('training')
+    _rolar_ao_topo(540, 500, 1100)
+    candidatos = []
+    for chave, (x, y), nmax in TRAINING:
+        if stop.is_set():
+            return False
+        if chave in estado['bloqueados']:
+            continue
+        _tap(x, y)
+        time.sleep(0.9)
+        nivel, custo, vivo = _ler_no_training()
+        if nivel is None or custo is None or nivel[1] != nmax:
+            _log(f"Training {chave}: leitura inesperada (nível={nivel}, custo={custo}); ignorado.")
+            continue
+        niv[chave] = nivel[0]
+        if nivel[0] >= nmax or vivo < 0.3:
+            continue
+        g = ganho_efetivo(niv, chave, boons)
+        candidatos.append((g / custo, chave, (x, y), custo, nivel[0], g))
+    if not candidatos:
+        return False
+    candidatos.sort(reverse=True)
+    razao, chave, (x, y), custo, nv, g = candidatos[0]
+    _tap(x, y)                              # reseleciona o nó vencedor
+    time.sleep(0.9)
+    nivel, custo2, vivo = _ler_no_training()
+    if nivel is None or nivel[0] != nv or vivo < 0.3:
+        _log(f"Training {chave}: estado mudou antes da compra; abortando esta rodada.")
+        return False
+    if cfg.get('simulacao'):
+        _log(f"SIMULAÇÃO Training {chave}: compraria nível {nv} -> {nv + 1} por {custo} moedas "
+             f"(+{g:.1f} vida efetiva, {razao * 1000:.1f}/1000 moedas)", q)
+        niv[chave] = nv + 1
+        estado['compras'] += 1
+        estado['bloqueados'].add(chave)
+        return True
+    _tap(865, 1485)                         # botão de custo
+    time.sleep(1.0)
+    novo, _, _ = _ler_no_training()
+    if novo is not None and novo[0] == nv + 1:
+        niv[chave] = nv + 1
+        estado['compras'] += 1
+        _log(f"COMPRA Training {chave}: nível {nv} -> {nv + 1} por {custo} moedas "
+             f"(+{g:.1f} vida efetiva, {razao * 1000:.1f}/1000 moedas)", q)
+        return True
+    estado['bloqueados'].add(chave)
+    _log(f"Training {chave}: a compra não foi confirmada (nível lido: {novo}); bloqueado nesta execução.", q)
+    return False
+
+
+# ----------------------------------------------------------------------------
+# Refinery
+# ----------------------------------------------------------------------------
+def _ler_linha_refinery(img, y):
+    nivel = ler_nivel(img[y - 52:y - 12, 665:805])
+    vivo = _botao_vivo(img, 830, 960, y - 38, y + 38)
+    # Só lê o custo se o botão estiver aceso: com os dígitos escurecidos o OCR falharia, e
+    # uma linha que não dá para pagar é ignorada de qualquer forma.
+    custo = ler_numero(img[y + 8:y + 54, 855:945]) if vivo >= 0.3 else 0
+    return nivel, custo, vivo
+
+
+# Cada pool de barras: linha-âncora (primeira da seção) e as linhas que o robô compra.
+POOLS = {
+    'gem':    ('gem_atk',    ['gem_atk', 'gem_hp']),
+    'bola':   ('bola_atk',   ['bola_atk', 'bola_hp']),
+    'cookie': ('cookie_atk', ['cookie_atk', 'cookie_crit']),
+}
+
+
+def _achar_linha(img, cfg, chave):
+    pos = S.achar_template(img, cfg['refinery_' + chave], 0.985, y0=200, y1=1620)
+    return pos[0][1] if pos else None
+
+
+def _alinhar_pool(cfg, chaves, stop):
+    """Rola a lista até TODAS as linhas do pool ficarem visíveis juntas (ou até o fim da lista).
+    Assim a decisão de compra usa informação completa. Retorna a imagem ou None."""
+    ancora = chaves[0]
+    ultimo = None
+    for _ in range(14):
+        if stop.is_set():
+            return None
+        img = _img_estavel()
+        if img is None:
+            return None
+        ys = {c: _achar_linha(img, cfg, c) for c in chaves}
+        vis = [y for y in ys.values() if y is not None]
+        if len(vis) == len(chaves) and all(250 <= y <= 1500 for y in vis):
+            return img
+        if ultimo is not None and np.abs(img[200:1620].astype(int) - ultimo.astype(int)).mean() < 1.0:
+            return img if vis else None             # fim da lista: aceita o que estiver visível
+        ultimo = img[200:1620].copy()
+        ya = ys[ancora]
+        if ya is not None:
+            delta = ya - 440
+            dist = int(max(80, min(abs(delta) / 0.9, 700)))
+            if delta > 0:
+                S.executar_adb(f"input swipe 450 1300 450 {1300 - dist} 450")
+            else:
+                S.executar_adb(f"input swipe 450 500 450 {500 + dist} 450")
+        else:
+            S.executar_adb("input swipe 450 1350 450 650 450")      # desce uma página
+        time.sleep(1.0)
+    return None
+
+
+def _passada_refinery(cfg, niv, boons, estado, q, stop):
+    """Para cada pool (de cima para baixo): alinha a lista e compra, pela melhor razão
+    ganho/custo, enquanto houver algo acessível. Retorna True se comprou algo."""
+    _ir_para_aba('refinery')
+    _rolar_ao_topo(450, 500, 1300)
+    comprou_algo = False
+    for pool, (ancora, chaves) in POOLS.items():
+        if stop.is_set() or estado['compras'] >= cfg['max_compras']:
+            break
+        if pool == 'gem' and not cfg['usar_gema']:
+            continue
+        if _alinhar_pool(cfg, chaves, stop) is None:
+            _log(f"Refinery: não achei a seção '{pool}'; pulando.", q)
+            continue
+        while not stop.is_set() and estado['compras'] < cfg['max_compras']:
+            img = _img_estavel()
+            achadas = []
+            for chave in chaves:
+                if chave in estado['bloqueados']:
+                    continue
+                y = _achar_linha(img, cfg, chave)
+                if y is None:
+                    continue
+                nivel, custo, vivo = _ler_linha_refinery(img, y)
+                if nivel is None or custo is None or nivel[1] != REFINERY[chave][1]:
+                    _log(f"Refinery {chave}: leitura inesperada (nível={nivel}, custo={custo}); ignorado.")
+                    continue
+                niv[chave] = nivel[0]
+                if nivel[0] >= nivel[1] or vivo < 0.3:
+                    continue
+                g = ganho_efetivo(niv, chave, boons)
+                achadas.append((g / custo, chave, y, custo, nivel[0], g))
+            if not achadas:
+                break
+            achadas.sort(reverse=True)
+            razao, chave, y, custo, nv, g = achadas[0]
+            if cfg.get('simulacao'):
+                _log(f"SIMULAÇÃO Refinery {chave}: compraria nível {nv} -> {nv + 1} por {custo} barras de {pool} "
+                     f"(+{g:.1f} vida efetiva, {razao:.2f}/barra)", q)
+                niv[chave] = nv + 1
+                estado['compras'] += 1
+                estado['bloqueados'].add(chave)
+                comprou_algo = True
+                continue
+            _tap(895, y)
+            time.sleep(1.0)
+            img = _img_estavel()
+            y2 = _achar_linha(img, cfg, chave)
+            novo = _ler_linha_refinery(img, y2)[0] if y2 is not None else None
+            if novo is not None and novo[0] == nv + 1:
+                niv[chave] = nv + 1
+                estado['compras'] += 1
+                comprou_algo = True
+                _log(f"COMPRA Refinery {chave}: nível {nv} -> {nv + 1} por {custo} barras de {pool} "
+                     f"(+{g:.1f} vida efetiva, {razao:.2f}/barra)", q)
+            else:
+                estado['bloqueados'].add(chave)
+                _log(f"Refinery {chave}: a compra não foi confirmada (nível lido: {novo}); "
+                     f"bloqueado nesta execução.", q)
+    return comprou_algo
+
+
+# ----------------------------------------------------------------------------
+# Principal
+# ----------------------------------------------------------------------------
+def melhorias_automaticas(app_instance):
+    q = app_instance.status_queue
+    try:
+        _executar(app_instance)
+    except Exception as e:
+        print(f"ERRO em melhorias_automaticas: {e}")
+        traceback.print_exc()
+        q.put(f"ERRO: {e}")
+    finally:
+        q.put("DONE")
+
+
+def _executar(app):
+    q, stop = app.status_queue, app.stop_event
+    cfg = app.get_configs()
+    carregar_banco(cfg['caminho_digitos'])
+    niv = dict(cfg['niveis_iniciais'])
+    boons = cfg['boons']
+    estado = {'compras': 0, 'bloqueados': set()}
+
+    q.put("Iniciando ambiente...")
+    if not S.abrir_bluestacks(cfg['caminho_bluestacks']):
+        q.put("ERRO: Falha ao iniciar o BlueStacks.")
+        return
+    S.abrir_jogo(cfg['pacote_obelisk'])
+    if not _garantir_evento(cfg, q, stop):
+        q.put("Não consegui abrir a interface do evento.")
+        return
+
+    limite_dano = cfg['margem_dano']
+    while not stop.is_set() and estado['compras'] < cfg['max_compras']:
+        if S.cancelar_compra_se_aberta(cfg, q):
+            continue
+        comprou = _passada_refinery(cfg, niv, boons, estado, q, stop)
+        if stop.is_set():
+            break
+        comprou |= _passada_training(cfg, niv, boons, estado, q, stop)
+        P = stats(niv, boons)
+        d = dano_esperado(P)
+        q.put(f"Dano esperado no chefe: {d:.0f} de {P['hp']:.0f} de vida | compras: {estado['compras']}")
+        if d <= limite_dano * P['hp']:
+            _log(f"Meta atingida: dano esperado {d:.0f} <= {limite_dano:.0%} da vida ({P['hp']:.0f}). Parando.", q)
+            break
+        if not comprou:
+            _log("Nada acessível para comprar agora. Encerrando.", q)
+            break
+    _log(f"Fim. Compras nesta execução: {estado['compras']}", q)
+    _ir_para_aba('fight')
