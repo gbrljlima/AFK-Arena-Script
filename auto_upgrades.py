@@ -10,8 +10,10 @@
 # estiverem refinadas em barras de gema (este módulo NUNCA refina gemas).
 
 import os
+import threading
 import time
 import traceback
+import types
 from datetime import datetime
 
 import cv2
@@ -630,6 +632,49 @@ def melhorias_automaticas(app_instance):
         _executar(app_instance)
     except Exception as e:
         print(f"ERRO em melhorias_automaticas: {e}")
+        traceback.print_exc()
+        q.put(f"ERRO: {e}")
+    finally:
+        q.put("DONE")
+
+
+def _fase(app, alvo, segundos):
+    """Roda `alvo` (um loop que não envia DONE) numa thread própria, com stop_event próprio, por até
+    `segundos` ou até o usuário clicar em Parar (app.stop_event)."""
+    proxy = types.SimpleNamespace(status_queue=app.status_queue, count_queue=app.count_queue,
+                                  stop_event=threading.Event(), get_configs=app.get_configs,
+                                  check_var_fixa=getattr(app, 'check_var_fixa', None))
+
+    def roda():
+        try:
+            alvo(proxy)
+        except Exception as e:
+            traceback.print_exc()
+            app.status_queue.put(f"ERRO: {e}")
+
+    th = threading.Thread(target=roda, daemon=True)
+    th.start()
+    t0 = time.time()
+    while th.is_alive() and time.time() - t0 < segundos and not app.stop_event.is_set():
+        time.sleep(1)
+    proxy.stop_event.set()
+    th.join(timeout=90)
+
+
+def natal_com_melhorias(app, minutos_farm=20):
+    """Evento de Natal com compras: alterna farm (`minutos_farm` min) e uma passada de compras de melhorias,
+    tudo numa automação só (assim não é preciso parar o farm para comprar)."""
+    q = app.status_queue
+    try:
+        while not app.stop_event.is_set():
+            q.put(f"Farm do evento por {minutos_farm} min...")
+            _fase(app, S._evento_natal_loop, minutos_farm * 60)
+            if app.stop_event.is_set():
+                break
+            q.put("Comprando melhorias...")
+            _fase(app, _executar, 25 * 60)
+    except Exception as e:
+        print(f"ERRO em natal_com_melhorias: {e}")
         traceback.print_exc()
         q.put(f"ERRO: {e}")
     finally:

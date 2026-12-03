@@ -8,7 +8,7 @@ from script import invocacao_ilimitada
 from script import jornada_ilusoria
 from script import obelisk_miner
 from script import evento_natal
-from auto_upgrades import melhorias_automaticas
+from auto_upgrades import melhorias_automaticas, natal_com_melhorias
 import sys
 
 def resource_path(relative_path):
@@ -23,7 +23,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title("Script")
-        self.root.geometry("450x300")
+        self.root.geometry("450x340")
 
         self.abas = ttk.Notebook(self.root)
         self.abas.pack(expand=True, fill="both")
@@ -32,13 +32,11 @@ class App:
         self.frame_jornada = ttk.Frame(self.abas)
         self.frame_obelisk = ttk.Frame(self.abas)
         self.frame_natal = ttk.Frame(self.abas)
-        self.frame_melhorias = ttk.Frame(self.abas)
 
         self.abas.add(self.frame_invocacao, text="Invocação Ilimitada")
         self.abas.add(self.frame_jornada, text="Jornada Ilusória")
         self.abas.add(self.frame_obelisk, text="Obelisk Miner")
         self.abas.add(self.frame_natal, text="Evento de Natal")
-        self.abas.add(self.frame_melhorias, text="Melhorias Automáticas")
 
         # --- CRIAÇÃO DOS WIDGETS ---
         self.fixa_frame = ttk.LabelFrame(self.frame_invocacao, text="Carta Fixa do Combo")
@@ -58,8 +56,7 @@ class App:
         self.status_obelisk_label.pack(side='top', pady=10)
         self.status_natal_label = tk.Label(self.frame_natal, text="Pronto para iniciar.", font=("Helvetica", 12))
         self.status_natal_label.pack(side='top', pady=10)
-        self.status_melhorias_label = tk.Label(self.frame_melhorias, text="Pronto para iniciar.", font=("Helvetica", 12), wraplength=420)
-        self.status_melhorias_label.pack(side='top', pady=10)
+        self.status_melhorias_label = self.status_natal_label     # as compras agora ficam na aba do Natal
 
         self.start_invocacao_button = ttk.Button(self.frame_invocacao, text="Iniciar", command=self.start_automation)
         self.start_invocacao_button.pack(side="left", padx=5, pady=5)
@@ -69,7 +66,18 @@ class App:
         self.start_obelisk_button.pack(padx=5, pady=10)
         self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
         self.start_natal_button.pack(padx=5, pady=10)
-        self.start_melhorias_button = ttk.Button(self.frame_melhorias, text="Comprar melhorias", command=self.start_automation_melhorias)
+        # Compras de melhorias dentro do Natal: o farm e as compras se alternam na mesma automação
+        self.check_var_melhorias = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_natal, text="Comprar melhorias durante o farm",
+                        variable=self.check_var_melhorias).pack(anchor="w", padx=20)
+        linha_min = ttk.Frame(self.frame_natal)
+        linha_min.pack(anchor="w", padx=20, pady=2)
+        ttk.Label(linha_min, text="Comprar a cada").pack(side="left")
+        self.minutos_farm_var = tk.StringVar(value="20")
+        ttk.Spinbox(linha_min, from_=5, to=120, width=4, textvariable=self.minutos_farm_var).pack(side="left", padx=4)
+        ttk.Label(linha_min, text="minutos de farm").pack(side="left")
+        self.start_melhorias_button = ttk.Button(self.frame_natal, text="Só comprar melhorias (uma vez)",
+                                                 command=self.start_automation_melhorias)
         self.start_melhorias_button.pack(padx=5, pady=10)
 
         self.count_label = ttk.Label(self.frame_jornada, text="Batalhas: 0", font=("Helvetica", 12))
@@ -175,7 +183,14 @@ class App:
         self._iniciar_automacao(obelisk_miner, 'obelisk')
 
     def start_automation_natal(self):
-        self._iniciar_automacao(evento_natal, 'natal')
+        if self.check_var_melhorias.get():
+            try:
+                minutos = max(5, min(120, int(self.minutos_farm_var.get())))
+            except ValueError:
+                minutos = 20
+            self._iniciar_automacao(lambda app: natal_com_melhorias(app, minutos), 'natal')
+        else:
+            self._iniciar_automacao(evento_natal, 'natal')
 
     def start_automation_melhorias(self):
         self._iniciar_automacao(melhorias_automaticas, 'melhorias')
