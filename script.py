@@ -715,7 +715,7 @@ def _obelisk_loop(app_instance):
 
 # ===================== Evento de Natal (Obelisk Miner) =====================
 # Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
-NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino', 'bola_d')
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino', 'bola_d', 'leite_d', 'sino_d')
 _cache_templates = {}
 
 
@@ -786,10 +786,33 @@ def achar_manchas_douradas(img, y0=366, y1=1425, x0=160, x1=920):
     return out
 
 
+def _pixels_ouro(img, cx, cy, r=32):
+    """Quantos pixels dourados vivos há num quadrado de 2r ao redor de (cx, cy)."""
+    hsv = cv2.cvtColor(img[max(0, cy - r):cy + r, max(0, cx - r):cx + r], cv2.COLOR_BGR2HSV)
+    return int(((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).sum())
+
+
 def toque_longo(x, y, repeticoes=1, ms=70):
     """Toque mantido (o jogo ignora toques instantâneos). Várias repetições num comando só."""
     cmd = " ; ".join([f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {ms}"] * repeticoes)
     executar_adb(cmd)
+
+
+def fechar_popup_de_abertura(img, configs):
+    """Fecha os popups que o jogo mostra ao abrir: 'Offline Gains' (botão vermelho Confirm) e, em seguida,
+    o resumo dos ganhos (botão vermelho Close). Os dois botões ficam no mesmo lugar, no pé da tela, e
+    cobrem o mapa: sem isso o robô esperava o botão do evento para sempre (perdeu uma noite inteira assim).
+    Chame só quando nem a arena nem o botão do evento aparecem. Retorna True se tocou em algum botão."""
+    caminhos = dict(zip(NOMES_OBELISK, configs['caminhos_obelisk']))
+    for chave in ('confirm', 'close'):
+        achados = achar_template(img, caminhos[chave], 0.85, y0=1650, y1=1900)
+        if achados:
+            cx, cy = achados[0]
+            print(f"Popup de abertura ({chave}) em ({cx}, {cy}); fechando...")
+            toque_longo(cx, cy, ms=100)
+            time.sleep(3)
+            return True
+    return False
 
 
 def evento_natal(app_instance):
@@ -846,6 +869,8 @@ def _evento_natal_loop(app_instance):
                 status_queue.put("Abrindo o evento...")
                 toque_longo(botao[0][0], botao[0][1], ms=100)
                 time.sleep(3)
+            elif fechar_popup_de_abertura(img, configs):
+                status_queue.put("Fechando popup de abertura do jogo (Offline Gains)...")
             else:
                 sem_arena += 1
                 status_queue.put(f"Aguardando o mapa principal ou o evento... ({sem_arena})")
@@ -871,6 +896,13 @@ def _evento_natal_loop(app_instance):
         # Recursos DOURADOS (rendem 5x) vêm primeiro. Já vimos a bola dourada; os outros tipos ainda
         # não apareceram: manchas douradas sem template são salvas em debug_dourados/ para virar template.
         dourados = [('bola_d', p) for p in achar_template(img, ev['bola_d'], 0.8, y0=366, y1=1425)]
+        # Leite e sino dourados: o template do dourado também casa com o comum (0,86-0,90), então só vale
+        # se o sprite tiver ouro de verdade (600+ pixels dourados contra no máximo ~50 no comum).
+        for nome in ('leite_d', 'sino_d'):
+            dourados += [(nome, p) for p in achar_template(img, ev[nome], 0.75, y0=366, y1=1425)
+                         if _pixels_ouro(img, p[0], p[1]) >= 250]
+        # O presente também é prioridade, logo depois dos dourados.
+        presentes = [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
         # Efeitos de golpe também são dourados, mas somem em menos de 1 s: só vale a mancha que PERMANECE
         # no mesmo lugar por 3 s (recurso parado).
         agora = time.time()
@@ -890,7 +922,11 @@ def _evento_natal_loop(app_instance):
                     cv2.imwrite(os.path.join(pasta, f"{datetime.now():%H%M%S}_{c[0]}x{c[1]}.png"),
                                 img[max(0, c[1] - 60):c[1] + 60, max(0, c[0] - 60):c[0] + 60])
                     print(f"Mancha dourada desconhecida e parada em ({c[0]}, {c[1]}): recorte salvo em {pasta}/")
-        itens = dourados + itens
+        prioritarios = dourados + presentes
+        # Item comum no mesmo lugar de um prioritário é o mesmo sprite (ex.: sino dourado casa com o sino comum).
+        itens = [i for i in itens if i[0] != 'presente'
+                 and not any(abs(i[1][0] - p[0]) < 45 and abs(i[1][1] - p[1]) < 45 for _, p in prioritarios)]
+        itens = prioritarios + itens
         # Só itens cuja posição tocada (y + offset) fica dentro da arena (e que não foram abandonados há pouco).
         itens = [i for i in itens if 400 <= i[1][1] <= 1300]
         ignorados = [g for g in ignorados if g[2] > time.time()]

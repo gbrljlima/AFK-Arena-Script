@@ -104,7 +104,7 @@ BOSS = boss_da_onda(getattr(_config, 'ONDA_BOSS_ALVO', 10))
 
 def stats(niv, boons):
     return dict(
-        hp=90 + 4 * niv['vit'] + 15 * niv['gem_hp'] + 4 * niv['bola_hp'],
+        hp=90 + 80 + 4 * niv['vit'] + 15 * niv['gem_hp'] + 4 * niv['bola_hp'],   # +80: Juggernaut
         atk=8 + niv['str'] + 5 * niv['gem_atk'] + niv['bola_atk'] + 2 * niv['cookie_atk'] + boons.get('atk', 0),
         armor=2 + niv['tou'] + boons.get('armor', 0),
         atime=2.0 - 0.02 * niv['swi'] - boons.get('atime', 0.3),
@@ -229,7 +229,7 @@ def _rolar_ao_topo(x, y0, y1, vezes=5):
 
 def _garantir_evento(cfg, q, stop):
     """Garante que a interface do evento (abas Fight/Refinery/...) está aberta."""
-    for _ in range(8):
+    for _ in range(12):      # sobra espaço para fechar os popups de abertura (Offline Gains: Confirm + Close)
         if stop.is_set():
             return False
         img = S.screenshot_array()
@@ -244,6 +244,8 @@ def _garantir_evento(cfg, q, stop):
             _log("Abrindo o evento...", q)
             _tap(botao[0][0], botao[0][1])
             time.sleep(3)
+        elif S.fechar_popup_de_abertura(img, cfg):
+            q.put("Fechando popup de abertura do jogo (Offline Gains)...")
         else:
             q.put("Aguardando o mapa principal ou o evento...")
             time.sleep(2)

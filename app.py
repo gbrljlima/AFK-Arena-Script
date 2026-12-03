@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 import threading
 import queue
 import os
@@ -141,73 +141,44 @@ class App:
         }
         return configs
 
-    def start_automation(self):
+    def _botoes_iniciar(self):
+        return [self.start_invocacao_button, self.start_jornada_button, self.start_obelisk_button,
+                self.start_natal_button, self.start_melhorias_button]
+
+    def _iniciar_automacao(self, alvo, nome):
+        """Só uma automação por vez: todas mexem no mesmo emulador. Duas juntas se atrapalhavam (o loop
+        do Obelisk fechava a tela do evento, o do evento reabria) e o Parar só alcançava a última."""
+        ativa = getattr(self, 'automation_thread', None)
+        if ativa is not None and ativa.is_alive():
+            messagebox.showwarning(
+                "Automação em andamento",
+                "Já existe uma automação rodando. Clique em Parar, espere ela terminar e só então inicie outra: "
+                "duas ao mesmo tempo disputam o mesmo emulador.")
+            return
         # Event novo a cada execução: uma thread antiga ainda parada num sleep
         # continua com o Event antigo (já "set") e não é ressuscitada.
         self.stop_event = threading.Event()
-        self.start_invocacao_button.config(state="disabled")
+        self.automacao_ativa = nome
+        for b in self._botoes_iniciar():
+            b.config(state="disabled")
         self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=invocacao_ilimitada,
-            args=(self,),
-            daemon=True
-        )
+        self.automation_thread = threading.Thread(target=alvo, args=(self,), daemon=True)
         self.automation_thread.start()
+
+    def start_automation(self):
+        self._iniciar_automacao(invocacao_ilimitada, 'invocacao')
 
     def start_automation_jornada(self):
-        # Event novo a cada execução: uma thread antiga ainda parada num sleep
-        # continua com o Event antigo (já "set") e não é ressuscitada.
-        self.stop_event = threading.Event()
-        self.start_jornada_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=jornada_ilusoria,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(jornada_ilusoria, 'jornada')
 
     def start_automation_obelisk(self):
-        # Event novo a cada execução: uma thread antiga ainda parada num sleep
-        # continua com o Event antigo (já "set") e não é ressuscitada.
-        self.stop_event = threading.Event()
-        self.start_obelisk_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=obelisk_miner,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(obelisk_miner, 'obelisk')
 
     def start_automation_natal(self):
-        # Event novo a cada execução (ver start_automation).
-        self.stop_event = threading.Event()
-        self.start_natal_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-
-        self.automation_thread = threading.Thread(
-            target=evento_natal,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(evento_natal, 'natal')
 
     def start_automation_melhorias(self):
-        # Event novo a cada execução (ver start_automation).
-        self.stop_event = threading.Event()
-        self.start_melhorias_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-
-        self.automation_thread = threading.Thread(
-            target=melhorias_automaticas,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(melhorias_automaticas, 'melhorias')
 
     def stop_automation(self):
         self.stop_event.set()
@@ -234,12 +205,11 @@ class App:
                 message = self.status_queue.get_nowait()
                 
                 if message == "DONE":
-                    self.start_invocacao_button.config(state="normal")
-                    self.start_jornada_button.config(state="normal")
-                    self.start_obelisk_button.config(state="normal")
-                    self.start_natal_button.config(state="normal")
+                    for b in self._botoes_iniciar():
+                        b.config(state="normal")
                     self.stop_button.config(state="disabled")
 
+                    self.status_melhorias_label.config(text="Tarefa finalizada.")
                     self.status_natal_label.config(text="Tarefa finalizada.")
                     self.status_invocacao_label.config(text="Tarefa finalizada.")
                     self.status_jornada_label.config(text="Tarefa finalizada.")
@@ -247,16 +217,11 @@ class App:
                     
                     self.stop_event.set()
                 else:
-                    if 'disabled' in self.start_jornada_button.state():
-                        self.status_jornada_label.config(text=message)
-                    elif 'disabled' in self.start_invocacao_button.state():
-                        self.status_invocacao_label.config(text=message)
-                    elif 'disabled' in self.start_obelisk_button.state():
-                        self.status_obelisk_label.config(text=message)
-                    elif 'disabled' in self.start_natal_button.state():
-                        self.status_natal_label.config(text=message)
-                    elif 'disabled' in self.start_melhorias_button.state():
-                        self.status_melhorias_label.config(text=message)
+                    rotulo = {'jornada': self.status_jornada_label, 'invocacao': self.status_invocacao_label,
+                              'obelisk': self.status_obelisk_label, 'natal': self.status_natal_label,
+                              'melhorias': self.status_melhorias_label}.get(getattr(self, 'automacao_ativa', None))
+                    if rotulo is not None:
+                        rotulo.config(text=message)
         except queue.Empty:
             pass # Se não tiver status novo, não tem problema
 

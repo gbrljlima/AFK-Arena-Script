@@ -126,6 +126,8 @@ LISTA_EVENTO_NATAL = [
     'Presente.png',
     'Sino.png',      # recurso novo (galho com sino dourado), aparece após o 1º chefe
     'BolaDourada.png',   # bola DOURADA: recurso dourado (rende 5x), mesmo sprite da bola em ouro com brilhos
+    'LeiteDourado.png',  # leite DOURADO (5x). Só é aceito se o sprite tiver ouro de verdade (ver _ouro em script.py)
+    'SinoDourado.png',   # sino DOURADO (5x). Idem
 ]
 # O jogo trata o toque na arena ~90px ACIMA do ponto tocado (o círculo de toque aparece
 # acima do dedo). Para acertar um recurso é preciso tocar 90px ABAIXO dele. Flocos de
