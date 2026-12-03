@@ -6,3 +6,5 @@ __pycache__/
 screenshot.png
 prints_vitorias/
 debug_obelisk/
+auto_upgrades_log.txt
+debug_dourados/

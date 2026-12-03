@@ -1,5 +1,5 @@
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 import threading
 import queue
 import os
@@ -7,6 +7,8 @@ import config
 from script import invocacao_ilimitada
 from script import jornada_ilusoria
 from script import obelisk_miner
+from script import evento_natal
+from auto_upgrades import melhorias_automaticas, natal_com_melhorias
 import sys
 
 def resource_path(relative_path):
@@ -21,7 +23,7 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title("Script")
-        self.root.geometry("450x300")
+        self.root.geometry("450x340")
 
         self.abas = ttk.Notebook(self.root)
         self.abas.pack(expand=True, fill="both")
@@ -29,10 +31,12 @@ class App:
         self.frame_invocacao = ttk.Frame(self.abas)
         self.frame_jornada = ttk.Frame(self.abas)
         self.frame_obelisk = ttk.Frame(self.abas)
+        self.frame_natal = ttk.Frame(self.abas)
 
         self.abas.add(self.frame_invocacao, text="Invocação Ilimitada")
         self.abas.add(self.frame_jornada, text="Jornada Ilusória")
         self.abas.add(self.frame_obelisk, text="Obelisk Miner")
+        self.abas.add(self.frame_natal, text="Evento de Natal")
 
         # --- CRIAÇÃO DOS WIDGETS ---
         self.fixa_frame = ttk.LabelFrame(self.frame_invocacao, text="Carta Fixa do Combo")
@@ -50,6 +54,9 @@ class App:
         self.status_invocacao_label.pack(side='top', pady=10)
         self.status_obelisk_label = tk.Label(self.frame_obelisk, text="Pronto para iniciar.", font=("Helvetica", 12))
         self.status_obelisk_label.pack(side='top', pady=10)
+        self.status_natal_label = tk.Label(self.frame_natal, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_natal_label.pack(side='top', pady=10)
+        self.status_melhorias_label = self.status_natal_label     # as compras agora ficam na aba do Natal
 
         self.start_invocacao_button = ttk.Button(self.frame_invocacao, text="Iniciar", command=self.start_automation)
         self.start_invocacao_button.pack(side="left", padx=5, pady=5)
@@ -57,6 +64,21 @@ class App:
         self.start_jornada_button.pack(padx=5, pady=10)
         self.start_obelisk_button = ttk.Button(self.frame_obelisk, text="Iniciar obelisk", command=self.start_automation_obelisk)
         self.start_obelisk_button.pack(padx=5, pady=10)
+        self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
+        self.start_natal_button.pack(padx=5, pady=10)
+        # Compras de melhorias dentro do Natal: o farm e as compras se alternam na mesma automação
+        self.check_var_melhorias = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_natal, text="Comprar melhorias durante o farm",
+                        variable=self.check_var_melhorias).pack(anchor="w", padx=20)
+        linha_min = ttk.Frame(self.frame_natal)
+        linha_min.pack(anchor="w", padx=20, pady=2)
+        ttk.Label(linha_min, text="Comprar a cada").pack(side="left")
+        self.minutos_farm_var = tk.StringVar(value="20")
+        ttk.Spinbox(linha_min, from_=5, to=120, width=4, textvariable=self.minutos_farm_var).pack(side="left", padx=4)
+        ttk.Label(linha_min, text="minutos de farm").pack(side="left")
+        self.start_melhorias_button = ttk.Button(self.frame_natal, text="Só comprar melhorias (uma vez)",
+                                                 command=self.start_automation_melhorias)
+        self.start_melhorias_button.pack(padx=5, pady=10)
 
         self.count_label = ttk.Label(self.frame_jornada, text="Batalhas: 0", font=("Helvetica", 12))
         self.count_label.pack(pady=20)
@@ -104,58 +126,85 @@ class App:
             'caminhos_jornada': caminhos_jornada,
             'caminhos_obelisk': caminhos_obelisk,
             'minutos_obelisk': config.MINUTOS_OBELISK,
+            'caminhos_evento': [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_EVENTO_NATAL],
+            'offset_arena': config.OFFSET_TOQUE_ARENA,
+            'caminho_digitos': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_DIGITOS)),
+            'tab_snowflakes': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_TAB_SNOWFLAKES)),
+            'tab_rewards': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_TAB_REWARDS)),
+            'botao_evento': resource_path(os.path.join(config.PASTA_IMAGENS, config.LISTA_EVENTO_NATAL[3])),
+            'max_compras': config.MAX_COMPRAS_POR_EXECUCAO,
+            'margem_dano': config.MARGEM_DANO_ALVO,
+            'usar_gema': config.USAR_BARRAS_DE_GEMA,
+            'niveis_iniciais': dict(config.NIVEIS_INICIAIS),
+            'boons': dict(config.BOONS),
+            'usar_flocos': config.USAR_FLOCOS,
+            'flocos_manual': config.FLOCOS_ACERTO_MANUAL,
+            'custos_flocos': dict(config.CUSTOS_FLOCOS_INICIAIS),
+            **{'flocos_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_FLOCOS.items()},
+            **{'refinery_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_REFINERY.items()},
+            **{'treino_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_TREINO.items()},
+            **{'maq_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_MAQUINAS.items()},
+            'usar_fila_barras': config.USAR_FILA_BARRAS,
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
         return configs
 
-    def start_automation(self):
+    def _botoes_iniciar(self):
+        return [self.start_invocacao_button, self.start_jornada_button, self.start_obelisk_button,
+                self.start_natal_button, self.start_melhorias_button]
+
+    def _iniciar_automacao(self, alvo, nome):
+        """Só uma automação por vez: todas mexem no mesmo emulador. Duas juntas se atrapalhavam (o loop
+        do Obelisk fechava a tela do evento, o do evento reabria) e o Parar só alcançava a última."""
+        ativa = getattr(self, 'automation_thread', None)
+        if ativa is not None and ativa.is_alive():
+            messagebox.showwarning(
+                "Automação em andamento",
+                "Já existe uma automação rodando. Clique em Parar, espere ela terminar e só então inicie outra: "
+                "duas ao mesmo tempo disputam o mesmo emulador.")
+            return
         # Event novo a cada execução: uma thread antiga ainda parada num sleep
         # continua com o Event antigo (já "set") e não é ressuscitada.
         self.stop_event = threading.Event()
-        self.start_invocacao_button.config(state="disabled")
+        self.automacao_ativa = nome
+        for b in self._botoes_iniciar():
+            b.config(state="disabled")
         self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=invocacao_ilimitada,
-            args=(self,),
-            daemon=True
-        )
+        self.automation_thread = threading.Thread(target=alvo, args=(self,), daemon=True)
         self.automation_thread.start()
+
+    def start_automation(self):
+        self._iniciar_automacao(invocacao_ilimitada, 'invocacao')
 
     def start_automation_jornada(self):
-        # Event novo a cada execução: uma thread antiga ainda parada num sleep
-        # continua com o Event antigo (já "set") e não é ressuscitada.
-        self.stop_event = threading.Event()
-        self.start_jornada_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=jornada_ilusoria,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(jornada_ilusoria, 'jornada')
 
     def start_automation_obelisk(self):
-        # Event novo a cada execução: uma thread antiga ainda parada num sleep
-        # continua com o Event antigo (já "set") e não é ressuscitada.
-        self.stop_event = threading.Event()
-        self.start_obelisk_button.config(state="disabled")
-        self.stop_button.config(state="normal")
-        
-        self.automation_thread = threading.Thread(
-            target=obelisk_miner,
-            args=(self,),
-            daemon=True
-        )
-        self.automation_thread.start()
+        self._iniciar_automacao(obelisk_miner, 'obelisk')
+
+    def start_automation_natal(self):
+        if self.check_var_melhorias.get():
+            try:
+                minutos = max(5, min(120, int(self.minutos_farm_var.get())))
+            except ValueError:
+                minutos = 20
+            self._iniciar_automacao(lambda app: natal_com_melhorias(app, minutos), 'natal')
+        else:
+            self._iniciar_automacao(evento_natal, 'natal')
+
+    def start_automation_melhorias(self):
+        self._iniciar_automacao(melhorias_automaticas, 'melhorias')
 
     def stop_automation(self):
         self.stop_event.set()
         self.start_jornada_button.config(state="normal")
         self.start_obelisk_button.config(state="normal")
         self.start_invocacao_button.config(state="normal")
+        self.start_natal_button.config(state="normal")
+        self.start_melhorias_button.config(state="normal")
         self.stop_button.config(state="disabled")
+        self.status_natal_label.config(text="Script Parado")
+        self.status_melhorias_label.config(text="Script Parado")
 
         self.status_jornada_label.config(text="Script Parado")
         self.status_invocacao_label.config(text="Script Parado")
@@ -171,23 +220,23 @@ class App:
                 message = self.status_queue.get_nowait()
                 
                 if message == "DONE":
-                    self.start_invocacao_button.config(state="normal")
-                    self.start_jornada_button.config(state="normal")
-                    self.start_obelisk_button.config(state="normal")
+                    for b in self._botoes_iniciar():
+                        b.config(state="normal")
                     self.stop_button.config(state="disabled")
-                    
+
+                    self.status_melhorias_label.config(text="Tarefa finalizada.")
+                    self.status_natal_label.config(text="Tarefa finalizada.")
                     self.status_invocacao_label.config(text="Tarefa finalizada.")
                     self.status_jornada_label.config(text="Tarefa finalizada.")
                     self.status_obelisk_label.config(text="Tarefa finalizada.")
                     
                     self.stop_event.set()
                 else:
-                    if 'disabled' in self.start_jornada_button.state():
-                        self.status_jornada_label.config(text=message)
-                    elif 'disabled' in self.start_invocacao_button.state():
-                        self.status_invocacao_label.config(text=message)
-                    elif 'disabled' in self.start_obelisk_button.state():
-                        self.status_obelisk_label.config(text=message)
+                    rotulo = {'jornada': self.status_jornada_label, 'invocacao': self.status_invocacao_label,
+                              'obelisk': self.status_obelisk_label, 'natal': self.status_natal_label,
+                              'melhorias': self.status_melhorias_label}.get(getattr(self, 'automacao_ativa', None))
+                    if rotulo is not None:
+                        rotulo.config(text=message)
         except queue.Empty:
             pass # Se não tiver status novo, não tem problema
 

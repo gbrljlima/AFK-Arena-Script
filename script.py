@@ -5,6 +5,8 @@ import subprocess
 import os
 import struct
 import time
+import cv2
+import numpy as np
 import pyautogui
 import sqlite3
 import traceback
@@ -709,3 +711,245 @@ def _obelisk_loop(app_instance):
                 except Exception as e:
                     print(f"Falha ao salvar tela desconhecida: {e}")
             time.sleep(3)
+
+
+# ===================== Evento de Natal (Obelisk Miner) =====================
+# Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino', 'bola_d', 'leite_d', 'sino_d')
+_cache_templates = {}
+
+
+def _template(caminho):
+    if caminho not in _cache_templates:
+        t = cv2.imread(caminho)
+        if t is None:
+            raise FileNotFoundError(f"Template não encontrado: {caminho}")
+        _cache_templates[caminho] = t
+    return _cache_templates[caminho]
+
+
+def screenshot_array():
+    """Screenshot do emulador direto em memória (BGR), sem gravar em disco."""
+    global device
+    if device is None and not conectar_device():
+        return None
+    try:
+        return cv2.imdecode(np.frombuffer(device.screencap(), np.uint8), cv2.IMREAD_COLOR)
+    except Exception as e:
+        print(f"Erro ao capturar a tela: {e}")
+        device = None
+        return None
+
+
+def achar_template(img, caminho, limiar=0.8, y0=0, y1=None, distancia_min=40):
+    """Centros (x, y) de todas as ocorrências do template na faixa vertical y0..y1."""
+    t = _template(caminho)
+    faixa = img[y0:y1]
+    if faixa.shape[0] < t.shape[0] or faixa.shape[1] < t.shape[1]:
+        return []
+    r = cv2.matchTemplate(faixa, t, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where(r >= limiar)
+    centros = []
+    for _, x, y in sorted(zip(r[ys, xs], xs, ys), reverse=True):
+        cx, cy = int(x + t.shape[1] // 2), int(y + y0 + t.shape[0] // 2)
+        if all((cx - a) ** 2 + (cy - b) ** 2 > distancia_min ** 2 for a, b in centros):
+            centros.append((cx, cy))
+    return centros
+
+
+def achar_flocos(img, y0=330, y1=1430):
+    """Flocos de neve caindo. O template não serve (eles giram e mudam de tamanho),
+    então detecta por cor: ciano claro, em manchas grandes."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    m = ((h >= 85) & (h <= 105) & (s >= 60) & (s <= 200) & (v >= 225)).astype(np.uint8) * 255
+    m[:y0] = 0
+    m[y1:] = 0
+    m = cv2.dilate(m, np.ones((9, 9), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    return [(int(cen[i][0]), int(cen[i][1])) for i in range(1, n) if st[i][4] > 1500]
+
+
+def achar_manchas_douradas(img, y0=366, y1=1425, x0=160, x1=920):
+    """Manchas grandes e arredondadas de dourado vivo dentro da arena (candidatas a RECURSO DOURADO).
+    Só serve para descobrir sprites novos: o robô salva o recorte quando nenhum template o reconhece.
+    Retorna (x, y, largura, altura) de cada mancha."""
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))     # tira letras finas ("+12 coins")
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        if area >= 700 and 36 <= w <= 100 and 36 <= h <= 100 and 0.6 <= w / h <= 1.6:
+            out.append((int(cen[i][0]) + x0, int(cen[i][1]) + y0, w, h))
+    return out
+
+
+def _pixels_ouro(img, cx, cy, r=32):
+    """Quantos pixels dourados vivos há num quadrado de 2r ao redor de (cx, cy)."""
+    hsv = cv2.cvtColor(img[max(0, cy - r):cy + r, max(0, cx - r):cx + r], cv2.COLOR_BGR2HSV)
+    return int(((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).sum())
+
+
+def toque_longo(x, y, repeticoes=1, ms=70):
+    """Toque mantido (o jogo ignora toques instantâneos). Várias repetições num comando só."""
+    cmd = " ; ".join([f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {ms}"] * repeticoes)
+    executar_adb(cmd)
+
+
+def fechar_popup_de_abertura(img, configs):
+    """Fecha os popups que o jogo mostra ao abrir: 'Offline Gains' (botão vermelho Confirm) e, em seguida,
+    o resumo dos ganhos (botão vermelho Close). Os dois botões ficam no mesmo lugar, no pé da tela, e
+    cobrem o mapa: sem isso o robô esperava o botão do evento para sempre (perdeu uma noite inteira assim).
+    Chame só quando nem a arena nem o botão do evento aparecem. Retorna True se tocou em algum botão."""
+    caminhos = dict(zip(NOMES_OBELISK, configs['caminhos_obelisk']))
+    for chave in ('confirm', 'close'):
+        achados = achar_template(img, caminhos[chave], 0.85, y0=1650, y1=1900)
+        if achados:
+            cx, cy = achados[0]
+            print(f"Popup de abertura ({chave}) em ({cx}, {cy}); fechando...")
+            toque_longo(cx, cy, ms=100)
+            time.sleep(3)
+            return True
+    return False
+
+
+def evento_natal(app_instance):
+    status_queue = app_instance.status_queue
+    try:
+        _evento_natal_loop(app_instance)
+    except Exception as e:
+        print(f"ERRO no evento_natal: {e}")
+        traceback.print_exc()
+        status_queue.put(f"ERRO: {e}")
+    finally:
+        status_queue.put("DONE")
+
+
+def _evento_natal_loop(app_instance):
+    status_queue = app_instance.status_queue
+    stop_event = app_instance.stop_event
+    configs = app_instance.get_configs()
+    ev = dict(zip(NOMES_EVENTO, configs['caminhos_evento']))
+    offset = configs['offset_arena']
+
+    status_queue.put("Iniciando ambiente...")
+    if not abrir_bluestacks(configs['caminho_bluestacks']):
+        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
+        return
+    abrir_jogo(configs['pacote_obelisk'])
+
+    flocos_clicados = 0
+    recursos_coletados = 0
+    alvo = None            # (tipo, posição) do recurso em coleta
+    toques_no_alvo = 0
+    ultima_guarda = 0.0
+    sem_arena = 0
+    ignorados = []         # (x, y, até quando): itens abandonados, para não ficar preso neles
+    candidatos_dourados = []   # [x, y, visto desde, já salvo]: manchas douradas sem template
+
+    while not stop_event.is_set():
+        # Guarda contra compras acidentais, a cada ~10 s.
+        if time.time() - ultima_guarda > 10:
+            ultima_guarda = time.time()
+            if cancelar_compra_se_aberta(configs, status_queue):
+                continue
+
+        img = screenshot_array()
+        if img is None:
+            time.sleep(2)
+            continue
+
+        # 1) Estamos na arena do evento?
+        if not achar_template(img, ev['arena'], 0.85, y0=1400, y1=1530):
+            alvo = None
+            botao = achar_template(img, ev['botao'], 0.85)
+            if botao:
+                status_queue.put("Abrindo o evento...")
+                toque_longo(botao[0][0], botao[0][1], ms=100)
+                time.sleep(3)
+            elif fechar_popup_de_abertura(img, configs):
+                status_queue.put("Fechando popup de abertura do jogo (Offline Gains)...")
+            else:
+                sem_arena += 1
+                status_queue.put(f"Aguardando o mapa principal ou o evento... ({sem_arena})")
+                time.sleep(2)
+            continue
+        sem_arena = 0
+
+        # 2) Flocos de neve têm prioridade: caem rápido. Toque no ponto exato.
+        flocos = achar_flocos(img)
+        if flocos:
+            for x, y in flocos[:2]:
+                toque_longo(x, y, ms=60)
+                flocos_clicados += 1
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+            continue
+
+        # 3) Recursos parados (bolas e copos): ~90 px abaixo do item.
+        itens = [('bola', p) for p in achar_template(img, ev['bola'], 0.8, y0=366, y1=1425)]
+        itens += [('leite', p) for p in achar_template(img, ev['leite'], 0.8, y0=366, y1=1425)]
+        itens += [('pao', p) for p in achar_template(img, ev['pao'], 0.8, y0=366, y1=1425)]
+        itens += [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
+        itens += [('sino', p) for p in achar_template(img, ev['sino'], 0.8, y0=366, y1=1425)]
+        # Recursos DOURADOS (rendem 5x) vêm primeiro. Já vimos a bola dourada; os outros tipos ainda
+        # não apareceram: manchas douradas sem template são salvas em debug_dourados/ para virar template.
+        dourados = [('bola_d', p) for p in achar_template(img, ev['bola_d'], 0.8, y0=366, y1=1425)]
+        # Leite e sino dourados: o template do dourado também casa com o comum (0,86-0,90), então só vale
+        # se o sprite tiver ouro de verdade (600+ pixels dourados contra no máximo ~50 no comum).
+        for nome in ('leite_d', 'sino_d'):
+            dourados += [(nome, p) for p in achar_template(img, ev[nome], 0.75, y0=366, y1=1425)
+                         if _pixels_ouro(img, p[0], p[1]) >= 250]
+        # O presente também é prioridade, logo depois dos dourados.
+        presentes = [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
+        # Efeitos de golpe também são dourados, mas somem em menos de 1 s: só vale a mancha que PERMANECE
+        # no mesmo lugar por 3 s (recurso parado).
+        agora = time.time()
+        novos = []
+        for cx, cy, w, h in achar_manchas_douradas(img):
+            if any(abs(cx - p[0]) < 45 and abs(cy - p[1]) < 45 for _, p in dourados):
+                continue
+            ant = next((c for c in candidatos_dourados if abs(c[0] - cx) < 25 and abs(c[1] - cy) < 25), None)
+            novos.append([cx, cy, ant[2] if ant else agora, ant[3] if ant else False])
+        candidatos_dourados = novos
+        for c in candidatos_dourados:
+            if not c[3] and agora - c[2] >= 3.0:
+                c[3] = True
+                pasta = 'debug_dourados'
+                os.makedirs(pasta, exist_ok=True)
+                if len(os.listdir(pasta)) < 40:
+                    cv2.imwrite(os.path.join(pasta, f"{datetime.now():%H%M%S}_{c[0]}x{c[1]}.png"),
+                                img[max(0, c[1] - 60):c[1] + 60, max(0, c[0] - 60):c[0] + 60])
+                    print(f"Mancha dourada desconhecida e parada em ({c[0]}, {c[1]}): recorte salvo em {pasta}/")
+        prioritarios = dourados + presentes
+        # Item comum no mesmo lugar de um prioritário é o mesmo sprite (ex.: sino dourado casa com o sino comum).
+        itens = [i for i in itens if i[0] != 'presente'
+                 and not any(abs(i[1][0] - p[0]) < 45 and abs(i[1][1] - p[1]) < 45 for _, p in prioritarios)]
+        itens = prioritarios + itens
+        # Só itens cuja posição tocada (y + offset) fica dentro da arena (e que não foram abandonados há pouco).
+        itens = [i for i in itens if 400 <= i[1][1] <= 1300]
+        ignorados = [g for g in ignorados if g[2] > time.time()]
+        itens = [i for i in itens if not any(abs(i[1][0] - g[0]) < 60 and abs(i[1][1] - g[1]) < 60 for g in ignorados)]
+
+        if alvo:  # segue o alvo atual (a arena rola devagar)
+            proximos = [i for i in itens if i[0] == alvo[0] and abs(i[1][0] - alvo[1][0]) < 30
+                        and abs(i[1][1] - alvo[1][1]) < 220]
+            if proximos:
+                alvo = min(proximos, key=lambda i: abs(i[1][1] - alvo[1][1]))
+            else:
+                recursos_coletados += 1
+                alvo, toques_no_alvo = None, 0
+        if not alvo and itens:
+            alvo = itens[0]
+            toques_no_alvo = 0
+        if alvo:
+            x, y = alvo[1]
+            toque_longo(x, y + offset, repeticoes=3)
+            toques_no_alvo += 3
+            if toques_no_alvo > 90:   # não está saindo: abandona este item (e o ignora por 45 s)
+                ignorados.append((x, y, time.time() + 45))
+                alvo, toques_no_alvo = None, 0
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+        else:
+            time.sleep(0.3)
