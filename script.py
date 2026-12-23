@@ -597,7 +597,8 @@ def _coletar_claim(img, configs, status_queue, stop_event):
 def obelisk_miner(app_instance):
     status_queue = app_instance.status_queue
     try:
-        _obelisk_loop(app_instance)
+        import base                         # aqui dentro: base.py importa este módulo
+        base.farm_base(app_instance.get_configs(), status_queue, app_instance.stop_event)
     except Exception as e:
         print(f"ERRO no obelisk_miner: {e}")
         traceback.print_exc()
@@ -605,112 +606,6 @@ def obelisk_miner(app_instance):
     finally:
         # Garante que a UI sempre libera o botão Iniciar, mesmo se a thread quebrar.
         status_queue.put("DONE")
-
-
-def _obelisk_loop(app_instance):
-    status_queue = app_instance.status_queue
-    stop_event = app_instance.stop_event
-    configs = app_instance.get_configs()
-    conf = configs['confianca']
-
-    caminhos = configs['caminhos_obelisk']
-    if len(caminhos) != len(NOMES_OBELISK):
-        raise ValueError("LISTA_OBELISK não bate com NOMES_OBELISK em script.py")
-    img = dict(zip(NOMES_OBELISK, caminhos))
-
-    status_queue.put("Iniciando ambiente...")
-    if not abrir_bluestacks(configs['caminho_bluestacks']):
-        status_queue.put("ERRO: Falha ao iniciar o BlueStacks.")
-        return
-    abrir_jogo(configs['pacote_obelisk'])
-
-    desconhecidos = 0
-    while not stop_event.is_set():
-        # O estado é recalculado do zero a cada iteração: nada fica "preso" do ciclo anterior.
-        if cancelar_compra_se_aberta(configs, status_queue):
-            time.sleep(2)
-            continue
-        res = procurar_multiplas_imagens(caminhos, conf)
-        time.sleep(1)
-
-        if res.get(img['confirm']):
-            estado = "CONFIRM"
-        elif res.get(img['close']):
-            estado = "CLOSE"
-        elif res.get(img['lootbug1']) or res.get(img['lootbug2']):
-            estado = "LOOTBUG"
-        elif res.get(img['loja']):
-            estado = "LOJA"
-        elif res.get(img['x']):
-            estado = "FECHAR_X"
-        else:
-            estado = "DESCONHECIDO"
-
-        if estado != "DESCONHECIDO":
-            desconhecidos = 0
-
-        if estado in ("CONFIRM", "CLOSE", "FECHAR_X"):
-            chave = {"CONFIRM": "confirm", "CLOSE": "close", "FECHAR_X": "x"}[estado]
-            status_queue.put(f"Fechando popup ({chave})...")
-            clicar_na_base_da_imagem(res.get(img[chave]))
-            time.sleep(3)
-
-        elif estado == "LOOTBUG":
-            status_queue.put("Lootbug encontrado. Clicando...")
-            clicar_na_base_da_imagem(res.get(img['lootbug1']) or res.get(img['lootbug2']))
-            # O X que aparece depois é tratado no próprio loop (estado FECHAR_X).
-            time.sleep(3)
-
-        elif estado == "LOJA":
-            status_queue.put("Na Loja. Clicando...")
-            clicar_na_base_da_imagem(res.get(img['loja']))
-            time.sleep(5)  # espera a loja abrir completamente
-
-            if not _coletar_claim(img, configs, status_queue, stop_event):
-                if stop_event.is_set():
-                    break
-                status_queue.put("Claim não encontrado. Nova tentativa em 1 min...")
-                if stop_event.wait(60):
-                    break
-                continue
-
-            status_queue.put("Fechando o jogo com segurança...")
-            fechar_jogo_seguro(configs['pacote_obelisk'])
-
-            espera_interrompida = False
-            minutos = configs.get('minutos_obelisk', 40)
-            for minuto_atual in range(minutos, 0, -1):
-                status_queue.put(f"Pausa: Retorna em {minuto_atual} min...")
-                if stop_event.wait(60):
-                    espera_interrompida = True
-                    break
-            if espera_interrompida or stop_event.is_set():
-                status_queue.put("Espera cancelada pelo usuário.")
-                break
-
-            status_queue.put("Tempo esgotado! Reabrindo o Obelisk...")
-            if not abrir_bluestacks(configs['caminho_bluestacks']):
-                status_queue.put("ERRO: Falha ao reabrir o BlueStacks.")
-                break
-            abrir_jogo(configs['pacote_obelisk'])
-            time.sleep(10)  # pausa curta só pro jogo voltar à tela inicial
-
-        else:  # DESCONHECIDO
-            desconhecidos += 1
-            # Normal quando a recompensa ainda não está pronta: o Loja.png só casa com o
-            # ícone da loja COM a bolinha de notificação.
-            status_queue.put(f"Aguardando a Loja ficar disponível... ({desconhecidos})")
-            if desconhecidos == 10:
-                # Guarda a tela uma vez por sequência, para conferir os templates (Loja.png etc.)
-                try:
-                    os.makedirs("debug_obelisk", exist_ok=True)
-                    destino = os.path.join("debug_obelisk", f"desconhecida_{datetime.now().strftime('%H-%M-%S')}.png")
-                    with open(destino, "wb") as f:
-                        f.write(device.screencap())
-                    print(f"Tela desconhecida salva em {destino}")
-                except Exception as e:
-                    print(f"Falha ao salvar tela desconhecida: {e}")
-            time.sleep(3)
 
 
 # ===================== Evento de Natal (Obelisk Miner) =====================

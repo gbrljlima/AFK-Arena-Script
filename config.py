@@ -135,8 +135,19 @@ LISTA_EVENTO_NATAL = [
 OFFSET_TOQUE_ARENA = 90
 # Template da folha de compra do Google Play (guarda contra compras acidentais)
 IMG_GOOGLE_PLAY = 'GooglePlay.png'
-# Minutos de pausa entre coletas do Obelisk Miner
-MINUTOS_OBELISK = 40
+# ---------------- Farm do jogo base (aba Obelisk Miner): ver base.py ----------------
+PASTA_BASE = 'base'                      # subpasta de imagens/ com os templates do mapa principal
+BASE_MINUTOS_FREEBIE = 60                # intervalo entre idas à loja (cabem 18 Freebies: enche em ~2h20)
+# Modo econômico: joga BASE_SESSAO_MIN e fecha tudo por BASE_PAUSA_MIN (some os dois: tem de ficar abaixo das ~2h20
+# que os Freebies levam para encher). Medido: o jogo aberto usa ~7% da CPU (Ryzen 5 5600X) e ~5% da GPU.
+BASE_SESSAO_MIN = 15
+BASE_PAUSA_MIN = 105
+# Oferta "Game Speed 2x" dos lootbugs: única compra com gemas que o farm base faz (dá para desligar na janela)
+BASE_VELOCIDADE_PRECO_MAX = 20           # acima disso não compra (preço visto: 14)
+BASE_GEMAS_RESERVA = 0                   # nunca deixa você com menos gemas que isto
+BASE_VELOCIDADE_MIN = 12.3               # duração vista: 12:19. A sessão do modo econômico espera ela acabar
+BASE_ESTRELA_MINUTOS = 5                 # opção "Todas": tempo no andar de cada estrela antes de ir à próxima
+BASE_ESTRELAS = ('Aries', 'Taurus', 'Gemini')   # na ordem da lista do jogo; templates em imagens/base/estrela_<nome>.png
 # ---------------- Comprador automático de melhorias (Training + Refinery) ----------------
 # Máximo de compras por execução (trava de segurança)
 MAX_COMPRAS_POR_EXECUCAO = 30

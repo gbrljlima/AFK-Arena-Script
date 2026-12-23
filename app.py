@@ -23,6 +23,9 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title("Script")
+        self.estrelas_escolhidas = ()
+        self.modo_economico = True
+        self.comprar_velocidade = True
         self.root.geometry("450x340")
 
         self.abas = ttk.Notebook(self.root)
@@ -52,7 +55,8 @@ class App:
         self.status_jornada_label.pack(side='top', pady=10)
         self.status_invocacao_label = tk.Label(self.frame_invocacao, text="Pronto para iniciar.", font=("Helvetica", 12))
         self.status_invocacao_label.pack(side='top', pady=10)
-        self.status_obelisk_label = tk.Label(self.frame_obelisk, text="Pronto para iniciar.", font=("Helvetica", 12))
+        self.status_obelisk_label = tk.Label(self.frame_obelisk, text="Pronto para iniciar.", font=("Helvetica", 12),
+                                              wraplength=420)
         self.status_obelisk_label.pack(side='top', pady=10)
         self.status_natal_label = tk.Label(self.frame_natal, text="Pronto para iniciar.", font=("Helvetica", 12))
         self.status_natal_label.pack(side='top', pady=10)
@@ -64,6 +68,19 @@ class App:
         self.start_jornada_button.pack(padx=5, pady=10)
         self.start_obelisk_button = ttk.Button(self.frame_obelisk, text="Iniciar obelisk", command=self.start_automation_obelisk)
         self.start_obelisk_button.pack(padx=5, pady=10)
+        # Estrelas que o farm base segue (troca de andar quando elas trocam). "Todas" reveza; "Nenhuma" = andar atual.
+        tk.Label(self.frame_obelisk, text="Caçar estrelas:").pack()
+        self.combo_estrela = ttk.Combobox(self.frame_obelisk, state='readonly', width=12,
+                                          values=('Nenhuma', 'Todas') + config.BASE_ESTRELAS)
+        self.combo_estrela.set('Nenhuma')
+        self.combo_estrela.pack(pady=5)
+        self.check_var_economico = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_economico,
+                        text=f"Modo econômico: joga {config.BASE_SESSAO_MIN} min, fecha por {config.BASE_PAUSA_MIN} min"
+                        ).pack(pady=5)
+        self.check_var_velocidade = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_velocidade,
+                        text="Comprar velocidade 2x dos lootbugs (gasta gemas)").pack()
         self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
         self.start_natal_button.pack(padx=5, pady=10)
         # Compras de melhorias dentro do Natal: o farm e as compras se alternam na mesma automação
@@ -125,7 +142,18 @@ class App:
             'pacote_obelisk': config.PACOTE_OBELISK,
             'caminhos_jornada': caminhos_jornada,
             'caminhos_obelisk': caminhos_obelisk,
-            'minutos_obelisk': config.MINUTOS_OBELISK,
+            'pasta_base': resource_path(os.path.join(config.PASTA_IMAGENS, config.PASTA_BASE)),
+            'x_lootbug': resource_path(os.path.join(config.PASTA_IMAGENS, 'X_lootbug.png')),
+            'base_minutos_freebie': config.BASE_MINUTOS_FREEBIE,
+            'base_sessao_min': config.BASE_SESSAO_MIN if self.modo_economico else 0,
+            'base_pausa_min': config.BASE_PAUSA_MIN,
+            'base_comprar_velocidade': self.comprar_velocidade,
+            'base_velocidade_preco_max': config.BASE_VELOCIDADE_PRECO_MAX,
+            'base_gemas_reserva': config.BASE_GEMAS_RESERVA,
+            'base_velocidade_min': config.BASE_VELOCIDADE_MIN,
+            'base_estrelas': self.estrelas_escolhidas,
+            'base_primeira_estrela': config.BASE_ESTRELAS[0],
+            'base_estrela_minutos': config.BASE_ESTRELA_MINUTOS,
             'caminhos_evento': [resource_path(os.path.join(config.PASTA_IMAGENS, nome)) for nome in config.LISTA_EVENTO_NATAL],
             'offset_arena': config.OFFSET_TOQUE_ARENA,
             'caminho_digitos': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_DIGITOS)),
@@ -190,6 +218,11 @@ class App:
         self._iniciar_automacao(jornada_ilusoria, 'jornada')
 
     def start_automation_obelisk(self):
+        # Lido aqui, na thread da janela: o tkinter não pode ser usado pela thread da automação.
+        escolha = self.combo_estrela.get()
+        self.estrelas_escolhidas = {'Nenhuma': (), 'Todas': config.BASE_ESTRELAS}.get(escolha, (escolha,))
+        self.modo_economico = self.check_var_economico.get()
+        self.comprar_velocidade = self.check_var_velocidade.get()
         self._iniciar_automacao(obelisk_miner, 'obelisk')
 
     def start_automation_natal(self):
