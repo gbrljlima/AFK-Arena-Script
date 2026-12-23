@@ -146,6 +146,7 @@ BASE_PAUSA_MIN = 105
 BASE_VELOCIDADE_PRECO_MAX = 20           # acima disso não compra (preço visto: 14)
 BASE_GEMAS_RESERVA = 0                   # nunca deixa você com menos gemas que isto
 BASE_VELOCIDADE_MIN = 12.3               # duração vista: 12:19. A sessão do modo econômico espera ela acabar
+BASE_GEM_CHEIA = 900                     # acima disso a Gem Bomb é gasta antes (máximo visto: 1036)
 BASE_ESTRELA_MINUTOS = 5                 # opção "Todas": tempo no andar de cada estrela antes de ir à próxima
 BASE_ESTRELAS = ('Aries', 'Taurus', 'Gemini')   # na ordem da lista do jogo; templates em imagens/base/estrela_<nome>.png
 # ---------------- Comprador automático de melhorias (Training + Refinery) ----------------

@@ -23,6 +23,8 @@ BOTAO_LOJA = (919, 1815)
 BOTAO_MENU = (540, 1815)
 BOTAO_STARGAZING = (800, 657)
 BOTAO_FIRE = (790, 1698)
+BOTAO_BOMBAS = (982, 1560)                # abre e fecha o painel de bombas
+BOTAO_AUTO = (143, 1288)                  # "Auto" (vermelho, parado) ou "Stop" (verde, rodando)
 BOTAO_ANDARES = (1010, 790)              # abre o mapa de andares (Floor Select)
 FECHAR_ANDARES = (540, 1558)              # X do mapa de andares (igual nos mundos 1 e 2)
 ARQUIVO_ANDAR = os.path.join('debug_evento', 'seu_andar.json')
@@ -135,7 +137,10 @@ def disparar(cfg, bomba, stop):
 
 def golden_rainbow(cfg, img, stop):
     """Chame com o jogo pausado no andar. Retorna True se o andar foi limpo."""
-    antes = bomba_selecionada(img)
+    aberto = _painel(cfg, stop)                   # o painel volta fechado quando o jogo reabre
+    if aberto is None:
+        return False, False
+    antes = bomba_selecionada(aberto)
     usou = disparar(cfg, 'transmuter', stop)     # marca as pedras para darem barras (sem dano)
     time.sleep(0.5)
     ok = False
@@ -150,6 +155,157 @@ def golden_rainbow(cfg, img, stop):
     if antes:
         tocar(*antes)
     return ok, usou
+
+
+# ----------------------------------------------------------------------------
+# Bombas principais no modo econômico (Gem, Cherry, Battery e D20)
+#  - com o jogo fechado, a Cherry fica no Auto: ela acumula cargas grátis, que o Auto não gasta offline
+#  - ao abrir, o Auto é desligado e as cargas grátis vão para a Battery (recarrega as outras e aumenta a capacidade)
+# ----------------------------------------------------------------------------
+def auto_ligado(img):
+    """True (Stop, verde), False (Auto, vermelho) ou None se o botão não está na tela."""
+    b, g, r = img[1272:1278, 125:162].reshape(-1, 3).mean(0)
+    if g > 140 and r < 80:
+        return True
+    return False if r > 130 and g < 80 else None
+
+
+def achar_bomba(img, cfg, nome):
+    """Centro da célula da bomba no painel aberto; None se não está visível."""
+    p = S.achar_template(img, tpl(cfg, 'ico_' + nome), 0.9, y0=1310, y1=1550)
+    return (p[0][0] + 15, p[0][1] - 3) if p else None
+
+
+def contagem(img, ponto):
+    """(quantas bombas há na célula, se o próximo disparo dela é grátis). O texto é branco, amarelo no máximo e
+    verde enquanto há cargas da Cherry. Quantidade None se não deu para ler."""
+    x, y = ponto
+    c = img[y + 14:y + 46, x - 46:x + 44].astype(int)
+    b, g, r = c[..., 0], c[..., 1], c[..., 2]
+    verde = (g > 150) & (g > b + 50) & (r < 120)
+    m = ((((r > 152) & (g > 137)) | verde) * 255).astype(np.uint8)          # separa o texto do ícone
+    st = cv2.connectedComponentsWithStats(m)[2][1:]
+    letras = sorted((tuple(int(v) for v in s[:4]) for s in st if 19 <= s[3] <= 25 and 5 <= s[2] <= 14 and s[4] > 20),
+                    key=lambda s: s[0])
+    d = A._digitos(m, letras)
+    return (int(d) if d else None), int(verde.sum()) > 40
+
+
+def cherry_no_auto(img, cfg):
+    """O Auto está rodando e a miniatura acima dele é a Cherry."""
+    return bool(auto_ligado(img)) and bool(S.achar_template(img[:, 104:184], tpl(cfg, 'ico_cherry'), 0.8, y0=1175, y1=1250))
+
+
+def _painel(cfg, stop):
+    """Tela com o painel de bombas aberto, ou None (fora do mapa, Parar, ou você voltou a jogar)."""
+    for _ in range(3):
+        img = S.screenshot_array()
+        if img is None or stop.is_set() or voce_jogando() or not no_mapa(img, cfg):
+            return None
+        if achar_bomba(img, cfg, 'cherry'):
+            return img
+        tocar(*BOTAO_BOMBAS)
+        time.sleep(1.0)
+    return None
+
+
+def _selecionar(cfg, nome, stop):
+    """Seleciona a bomba e confere a moldura. Retorna a tela, ou None."""
+    for _ in range(4):
+        img = _painel(cfg, stop)
+        ponto = achar_bomba(img, cfg, nome) if img is not None else None
+        if not ponto:
+            return None
+        sel = bomba_selecionada(img)
+        if sel and abs(sel[0] - ponto[0]) < 40 and abs(sel[1] - ponto[1]) < 40:
+            return img
+        tocar(*ponto)
+        time.sleep(0.5)
+    return None
+
+
+def disparar_todas(cfg, nome, stop):
+    """Segura o Fire até a bomba acabar (primeiro as cargas grátis, depois as dela). True se acabou."""
+    for _ in range(6):
+        img = _selecionar(cfg, nome, stop)
+        if img is None:
+            return False
+        n, gratis = contagem(img, achar_bomba(img, cfg, nome))
+        if n is not None and n <= 2 and not gratis:
+            return True
+        tocar(*BOTAO_FIRE, 2000)                  # segurando, o jogo acelera: ~500 disparos em 2 s
+        time.sleep(0.6)
+    return False
+
+
+def parar_auto(cfg, stop):
+    for _ in range(4):
+        img = _painel(cfg, stop)
+        if img is None:
+            return False
+        auto = auto_ligado(img)
+        if auto is False:
+            return True
+        # Sem bomba selecionada o botão some, mesmo com o Auto rodando: seleciona uma para ele aparecer.
+        tocar(*(BOTAO_AUTO if auto else achar_bomba(img, cfg, 'cherry')))
+        time.sleep(0.7)
+    return False
+
+
+def gastar_bombas(cfg, q, stop):
+    """Gasta as quatro sem desperdiçar recarga. True se terminou; False se parou no meio (pode chamar de novo)."""
+    if not parar_auto(cfg, stop):
+        return False
+    img = _painel(cfg, stop)
+    if img is None:
+        return False
+    # Com cargas grátis, qualquer disparo as consome: a Battery vem antes de tudo.
+    if contagem(img, achar_bomba(img, cfg, 'battery'))[1] and not disparar_todas(cfg, 'battery', stop):
+        return False
+    # Cherry dá as cargas, Battery as usa e recarrega as outras; a D20 às vezes recarrega 20. A Gem fica por
+    # último para levar tudo o que recebeu, a não ser que esteja perto do máximo (a recarga dela se perderia).
+    for _ in range(6):
+        img = _painel(cfg, stop)
+        if img is None:
+            return False
+        n = {b: contagem(img, achar_bomba(img, cfg, b) or (0, 0))[0] or 0 for b in ('gem', 'cherry', 'battery', 'd20')}
+        q.put(f"Gastando as bombas... Gem {n['gem']} | Cherry {n['cherry']} | Battery {n['battery']} | D20 {n['d20']}")
+        if n['cherry'] + n['battery'] + n['d20'] <= 15:
+            break
+        ordem = (['gem'] if n['gem'] > cfg['base_gem_cheia'] else []) + ['d20', 'cherry', 'battery']
+        for b in ordem:
+            if not disparar_todas(cfg, b, stop):
+                return False
+    return disparar_todas(cfg, 'gem', stop)
+
+
+def deixar_cherry_no_auto(cfg, stop):
+    for _ in range(3):
+        img = _painel(cfg, stop)
+        if img is None:
+            return False
+        if cherry_no_auto(img, cfg):
+            return True
+        # Para o Auto antes de trocar: assim a bomba nova é sempre a que ele vai usar.
+        if not parar_auto(cfg, stop) or _selecionar(cfg, 'cherry', stop) is None:
+            return False
+        tocar(*BOTAO_AUTO)
+        time.sleep(0.8)
+    img = S.screenshot_array()
+    return img is not None and cherry_no_auto(img, cfg)
+
+
+def preparar_bombas_para_fechar(cfg, q, stop):
+    """Gasta as quatro e deixa a Cherry no Auto. Algo pode cobrir o mapa no meio: volta a ele e tenta de novo."""
+    gastou = False
+    for _ in range(3):
+        if stop.is_set() or voce_jogando():
+            return False
+        voltar_ao_mapa(cfg, q)
+        gastou = gastou or gastar_bombas(cfg, q, stop)
+        if gastou and deixar_cherry_no_auto(cfg, stop):
+            return True
+    return deixar_cherry_no_auto(cfg, stop)       # não deu para gastar tudo: a Cherry no Auto é o que importa
 
 
 # ----------------------------------------------------------------------------
@@ -425,6 +581,7 @@ def farm_base(cfg, q, stop):
     falhas_gr = ponto = 0
     vel_fim, fim_normal = 0.0, None
     cacar, alvo, prox_troca = cfg['base_estrelas'], -1 if len(cfg['base_estrelas']) > 1 else 0, 0.0
+    bombas_faltam = 0                         # tentativas de gastar as bombas no começo da sessão
     casa, falhas_casa = None, 0               # seu andar, anotado antes da primeira viagem da sessão
     fim_sessao = None                         # modo econômico: hora de fechar (conta a partir do mapa aberto)
 
@@ -456,6 +613,7 @@ def farm_base(cfg, q, stop):
         if cfg['base_sessao_min']:
             if fim_sessao is None:
                 fim_sessao = fim_normal = agora + cfg['base_sessao_min'] * 60
+                bombas_faltam = 3 if cfg['base_gerir_bombas'] else 0
             elif agora >= fim_sessao:
                 if casa:
                     q.put(f"Voltando ao {nome_andar(casa)} antes de fechar...")
@@ -466,6 +624,16 @@ def farm_base(cfg, q, stop):
                         return
                     else:
                         q.put(f"ATENÇÃO: não consegui voltar ao {nome_andar(casa)}.")
+                if cfg['base_gerir_bombas']:
+                    ok = preparar_bombas_para_fechar(cfg, q, stop)
+                    if stop.is_set():
+                        return
+                    if voce_jogando():
+                        continue                      # você voltou: não fecha agora
+                    q.put("Cherry Bomb no automático." if ok
+                          else "ATENÇÃO: não consegui deixar a Cherry Bomb no automático.")
+                    if not ok:
+                        S.Vigia._registrar(S.screenshot_array())
                 if not _pausa_com_jogo_fechado(cfg, q, stop):
                     return
                 estrela_em, falhas_casa = None, 0
@@ -476,6 +644,14 @@ def farm_base(cfg, q, stop):
         estrelas = achar_estrelas(img, cfg)
         if estrelas:
             total['estrelas'] += tocar_estrelas(cfg, estrelas, agora)
+
+        # Bombas: uma vez por sessão, antes do Golden Rainbow (as bombas dele gastariam as cargas grátis).
+        if bombas_faltam:
+            ok = gastar_bombas(cfg, q, stop)
+            bombas_faltam = 0 if ok else bombas_faltam - 1
+            q.put("Bombas gastas." if ok else "Não terminei de gastar as bombas.")
+            arco = None
+            continue
 
         # 2) Golden Rainbow: o jogo está parado esperando.
         if andar_arco_iris(img):

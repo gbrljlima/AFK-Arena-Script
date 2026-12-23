@@ -26,6 +26,7 @@ class App:
         self.estrelas_escolhidas = ()
         self.modo_economico = True
         self.comprar_velocidade = True
+        self.gerir_bombas = True
         self.root.geometry("450x340")
 
         self.abas = ttk.Notebook(self.root)
@@ -78,6 +79,9 @@ class App:
         ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_economico,
                         text=f"Modo econômico: joga {config.BASE_SESSAO_MIN} min, fecha por {config.BASE_PAUSA_MIN} min"
                         ).pack(pady=5)
+        self.check_var_bombas = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_bombas,
+                        text="No modo econômico, gastar as bombas e fechar com a Cherry no Auto").pack()
         self.check_var_velocidade = tk.BooleanVar(value=True)
         ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_velocidade,
                         text="Comprar velocidade 2x dos lootbugs (gasta gemas)").pack()
@@ -147,6 +151,8 @@ class App:
             'base_minutos_freebie': config.BASE_MINUTOS_FREEBIE,
             'base_sessao_min': config.BASE_SESSAO_MIN if self.modo_economico else 0,
             'base_pausa_min': config.BASE_PAUSA_MIN,
+            'base_gerir_bombas': self.gerir_bombas,
+            'base_gem_cheia': config.BASE_GEM_CHEIA,
             'base_comprar_velocidade': self.comprar_velocidade,
             'base_velocidade_preco_max': config.BASE_VELOCIDADE_PRECO_MAX,
             'base_gemas_reserva': config.BASE_GEMAS_RESERVA,
@@ -223,6 +229,7 @@ class App:
         self.estrelas_escolhidas = {'Nenhuma': (), 'Todas': config.BASE_ESTRELAS}.get(escolha, (escolha,))
         self.modo_economico = self.check_var_economico.get()
         self.comprar_velocidade = self.check_var_velocidade.get()
+        self.gerir_bombas = self.check_var_bombas.get()
         self._iniciar_automacao(obelisk_miner, 'obelisk')
 
     def start_automation_natal(self):
