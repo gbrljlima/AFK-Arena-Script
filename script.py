@@ -552,6 +552,27 @@ def rolar_loja(largura, altura, para_baixo=True):
     executar_adb(f"input swipe {x} {inicio} {x} {fim} 500")
 
 
+def loja_no_topo(img):
+    """A barra de rolagem (cinza, na borda direita) está encostada no alto da lista."""
+    return float(img[240:300, 1069:1075].min(2).mean()) > 55
+
+
+def subir_loja(largura, altura, configs, status_queue, stop_event):
+    """Leva a loja ao topo: ela reabre onde ficou, e abaixo do Claim a busca (que só desce) nunca o acharia.
+
+    Retorna False se uma compra abriu no caminho."""
+    for _ in range(15):
+        img = screenshot_array()
+        if stop_event.is_set() or (img is not None and loja_no_topo(img)):
+            break
+        rolar_loja(largura, altura, para_baixo=False)
+        time.sleep(0.5)
+        if cancelar_compra_se_aberta(configs, status_queue):
+            return False
+    time.sleep(0.5)
+    return True
+
+
 def _coletar_claim(img, configs, status_queue, stop_event):
     """Abre a loja, rola até o Claim e clica. Retorna True se clicou no Claim."""
     conf = configs['confianca']
@@ -562,6 +583,10 @@ def _coletar_claim(img, configs, status_queue, stop_event):
     for tentativa in range(1, 4):
         status_queue.put("Procurando o botão Claim...")
         tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
+        if not tela.get(img['claim']):
+            if not subir_loja(largura, altura, configs, status_queue, stop_event):
+                return False
+            tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
         rolagens = 0
         while not tela.get(img['claim']) and rolagens < 10 and not stop_event.is_set():
             rolar_loja(largura, altura)

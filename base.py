@@ -645,6 +645,17 @@ def farm_base(cfg, q, stop):
         if estrelas:
             total['estrelas'] += tocar_estrelas(cfg, estrelas, agora)
 
+        # 2) Freebies: antes das bombas, para a contagem dos próximos recomeçar logo. Eles acumulam, então não
+        #    precisa abrir a loja a cada um.
+        if agora >= prox_loja and loja_com_freebie(img):
+            q.put("Coletando os Freebies...")
+            if pegar_freebie(cfg, q, stop):
+                total['freebies'] += 1
+                prox_loja = time.time() + cfg['base_minutos_freebie'] * 60
+            else:
+                prox_loja = time.time() + 300
+            continue
+
         # Bombas: uma vez por sessão, antes do Golden Rainbow (as bombas dele gastariam as cargas grátis).
         if bombas_faltam:
             ok = gastar_bombas(cfg, q, stop)
@@ -653,7 +664,7 @@ def farm_base(cfg, q, stop):
             arco = None
             continue
 
-        # 2) Golden Rainbow: o jogo está parado esperando.
+        # 3) Golden Rainbow: o jogo está parado esperando.
         if andar_arco_iris(img):
             if arco is None:
                 arco = (agora, img)
@@ -674,7 +685,7 @@ def farm_base(cfg, q, stop):
         else:
             arco = None
 
-        # 3) Lootbugs: um ponto a cada poucos segundos; achou um, tenta o seguinte logo.
+        # 4) Lootbugs: um ponto a cada poucos segundos; achou um, tenta o seguinte logo.
         if agora >= prox_lootbug:
             # No modo econômico, não compra mais se a velocidade já paga cobre o resto da sessão: senão compras
             # seguidas manteriam o jogo aberto sem fim. Assim ela passa do normal em no máximo uma duração.
@@ -692,16 +703,6 @@ def farm_base(cfg, q, stop):
                 vel_fim = max(vel_fim, time.time()) + cfg['base_velocidade_min'] * 60
                 if fim_sessao is not None:
                     fim_sessao = max(fim_sessao, vel_fim)
-            continue
-
-        # 4) Freebie. Eles acumulam, então não precisa abrir a loja a cada um.
-        if agora >= prox_loja and loja_com_freebie(img):
-            q.put("Coletando os Freebies...")
-            if pegar_freebie(cfg, q, stop):
-                total['freebies'] += 1
-                prox_loja = time.time() + cfg['base_minutos_freebie'] * 60
-            else:
-                prox_loja = time.time() + 300
             continue
 
         # 5) Estrelas: elas mudam de andar às xx:00 e xx:30. Com várias na lista, reveza: a chance de aparecer é
