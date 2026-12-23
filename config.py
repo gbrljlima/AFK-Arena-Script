@@ -191,3 +191,18 @@ CUSTOS_FLOCOS_INICIAIS = dict(auto=207, taxa=93, dourado=140, mult_dourado=350, 
 # Onda do chefe usada como alvo do modelo (5, 10, 15...). A onda 15 foi confirmada (624 de vida);
 # acima disso os valores são extrapolados. Melhor onda já alcançada: 24, então o próximo chefe é o da 25.
 ONDA_BOSS_ALVO = 25
+
+# ---------------- Corrupted Mode (depois da onda 100): ver corrompido.py ----------------
+PASTA_CORROMPIDO = 'corrompido'          # subpasta de imagens/ com os templates do tema roxo
+CORR_OFFSET_TOQUE = 90                   # o jogo registra o toque 90 px ACIMA do dedo (medido na arena roxa)
+CORR_TOQUES = 2                          # toques por minério (azevinho e sino precisam de 2)
+CORR_PAUSA = 3.0                         # segundos entre coletas (nasce 1 minério a cada ~5 s)
+CORR_FIM_EVENTO = '2026-12-31 19:30'     # contador da aba Rewards: define até quando vale investir em renda
+CORR_PAYBACK = 0.45                      # só compra renda de flocos que se paga em até 45% do tempo restante
+CORR_PESO_MOEDA = 0.25                   # valor de +1% de moedas comparado a +1% de força
+# Inimigo usado no modelo: o chefe da onda ~215. ESTIMATIVA linear a partir de dois chefes lidos no painel
+# (onda 110: ataque 212, armadura 31; onda 115: ataque 224, armadura 33), já com as suas reduções.
+CORR_INIMIGO = dict(atk=464, armor=73, acc=10, dodge=5, crit=0.10, cdmg=1.8, atime=1.34)
+# Segundos sem achar o evento até o robô salvar a tela e reabrir o jogo; e quantas vezes ele tenta
+VIGIA_SEGUNDOS = 180
+VIGIA_REABERTURAS = 3

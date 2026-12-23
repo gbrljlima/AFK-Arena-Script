@@ -241,10 +241,10 @@ def _garantir_evento(cfg, q, stop):
         if (S.achar_template(img, cfg['tab_snowflakes'], 0.85, y0=1700, y1=1780)
                 or S.achar_template(img, cfg['tab_rewards'], 0.85, y0=1700, y1=1780)):
             return True
-        botao = S.achar_template(img, cfg['botao_evento'], 0.85)
+        botao = S.achar_botao_evento(img, cfg)
         if botao:
             _log("Abrindo o evento...", q)
-            _tap(botao[0][0], botao[0][1])
+            _tap(*botao)
             time.sleep(3)
         elif S.fechar_popup_de_abertura(img, cfg):
             q.put("Fechando popup de abertura do jogo (Offline Gains)...")
@@ -643,7 +643,8 @@ def _fase(app, alvo, segundos):
     `segundos` ou até o usuário clicar em Parar (app.stop_event)."""
     proxy = types.SimpleNamespace(status_queue=app.status_queue, count_queue=app.count_queue,
                                   stop_event=threading.Event(), get_configs=app.get_configs,
-                                  check_var_fixa=getattr(app, 'check_var_fixa', None))
+                                  check_var_fixa=getattr(app, 'check_var_fixa', None),
+                                  vigia=getattr(app, 'vigia', None))
 
     def roda():
         try:
@@ -665,11 +666,13 @@ def natal_com_melhorias(app, minutos_farm=20):
     """Evento de Natal com compras: alterna farm (`minutos_farm` min) e uma passada de compras de melhorias,
     tudo numa automação só (assim não é preciso parar o farm para comprar)."""
     q = app.status_queue
+    cfg = app.get_configs()
+    app.vigia = S.Vigia(cfg['vigia_segundos'], cfg['vigia_reaberturas'])   # um só para todas as fases
     try:
         while not app.stop_event.is_set():
             q.put(f"Farm do evento por {minutos_farm} min...")
             _fase(app, S._evento_natal_loop, minutos_farm * 60)
-            if app.stop_event.is_set():
+            if app.stop_event.is_set() or app.vigia.desistiu:
                 break
             q.put("Comprando melhorias...")
             _fase(app, _executar, 25 * 60)
@@ -698,6 +701,12 @@ def _executar(app):
     S.abrir_jogo(cfg['pacote_obelisk'])
     if not _garantir_evento(cfg, q, stop):
         q.put("Não consegui abrir a interface do evento.")
+        return
+
+    img = _img_estavel()
+    import corrompido                               # aqui dentro: corrompido.py importa este módulo
+    if img is not None and corrompido.evento_corrompido(img):
+        corrompido.comprar(cfg, q, stop)
         return
 
     _enfileirar_barras(cfg, q, stop)                # transforma o minério acumulado no farm em barras

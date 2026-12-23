@@ -815,6 +815,63 @@ def fechar_popup_de_abertura(img, configs):
     return False
 
 
+class Vigia:
+    """Percebe quando o robô perdeu o evento de vista (tela nova, popup, emulador fechado). Antes ele só
+    esperava, às vezes a noite inteira. Agora salva a tela, avisa e reabre o jogo; se não adiantar, desiste."""
+
+    def __init__(self, segundos, reaberturas):
+        self.segundos, self.limite = segundos, reaberturas
+        self.desde, self.reaberturas, self.desistiu = None, 0, False
+
+    def ok(self):
+        self.desde, self.reaberturas = None, 0
+
+    def falhou(self, img, configs, status_queue):
+        """Chame a cada vez que o evento não for achado. Retorna False quando é hora de parar."""
+        agora = time.time()
+        if self.desde is None:
+            self.desde = agora
+        if agora - self.desde < self.segundos:
+            return True
+        self.desde = None
+        self._registrar(img)
+        if self.reaberturas >= self.limite:
+            self.desistiu = True
+            status_queue.put("ATENÇÃO: evento não encontrado mesmo reabrindo o jogo. Parei; veja debug_evento/.")
+            return False
+        self.reaberturas += 1
+        status_queue.put(f"ATENÇÃO: evento sumiu. Reabrindo o jogo ({self.reaberturas}/{self.limite})...")
+        if not abrir_bluestacks(configs['caminho_bluestacks']):
+            return True
+        executar_adb("input keyevent 3")          # minimiza antes de fechar, para o jogo salvar
+        time.sleep(5)
+        executar_adb(f"am force-stop {configs['pacote_obelisk']}")
+        time.sleep(2)
+        abrir_jogo(configs['pacote_obelisk'])
+        return True
+
+    @staticmethod
+    def _registrar(img):
+        os.makedirs("debug_evento", exist_ok=True)
+        nome = f"{datetime.now():%Y-%m-%d_%H-%M-%S}"
+        with open(os.path.join("debug_evento", "log.txt"), "a", encoding="utf-8") as f:
+            f.write(f"{nome} evento não encontrado ({'sem imagem do emulador' if img is None else 'tela salva'})\n")
+        if img is not None and len(os.listdir("debug_evento")) < 40:
+            cv2.imwrite(os.path.join("debug_evento", nome + ".png"), img)
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:
+            pass
+
+
+def achar_botao_evento(img, configs):
+    """Botão do evento no mapa principal, no modo normal (ciano) ou no Corrupted Mode (roxo)."""
+    import corrompido
+    pos = achar_template(img, configs['botao_evento'], 0.85)
+    return pos[0] if pos else corrompido.botao_evento(img, configs)
+
+
 def evento_natal(app_instance):
     status_queue = app_instance.status_queue
     try:
@@ -828,6 +885,7 @@ def evento_natal(app_instance):
 
 
 def _evento_natal_loop(app_instance):
+    import corrompido                       # aqui dentro: corrompido.py importa este módulo
     status_queue = app_instance.status_queue
     stop_event = app_instance.stop_event
     configs = app_instance.get_configs()
@@ -848,6 +906,7 @@ def _evento_natal_loop(app_instance):
     sem_arena = 0
     ignorados = []         # (x, y, até quando): itens abandonados, para não ficar preso neles
     candidatos_dourados = []   # [x, y, visto desde, já salvo]: manchas douradas sem template
+    vigia = getattr(app_instance, 'vigia', None) or Vigia(configs['vigia_segundos'], configs['vigia_reaberturas'])
 
     while not stop_event.is_set():
         # Guarda contra compras acidentais, a cada ~10 s.
@@ -858,16 +917,38 @@ def _evento_natal_loop(app_instance):
 
         img = screenshot_array()
         if img is None:
+            if not vigia.falhou(None, configs, status_queue):
+                return
             time.sleep(2)
+            continue
+
+        # 0) Corrupted Mode (depois da onda 100): outra tela, outro farm.
+        abas = corrompido.abas_visiveis(img, configs)
+        if abas and corrompido.evento_corrompido(img):
+            alvo = None
+            if not corrompido.na_luta(img, configs):
+                status_queue.put("Voltando para a aba Fight...")
+                toque_longo(*corrompido.ABA_FIGHT, ms=100)
+                if not vigia.falhou(img, configs, status_queue):
+                    return
+                stop_event.wait(2)
+                continue
+            vigia.ok()
+            tocados = corrompido.coletar(img, configs)
+            recursos_coletados += tocados
+            status_queue.put(f"Corrupted Mode: {tocados} minérios na tela | tocados no total: {recursos_coletados}")
+            stop_event.wait(configs['corr_pausa'])
             continue
 
         # 1) Estamos na arena do evento?
         if not achar_template(img, ev['arena'], 0.85, y0=1400, y1=1530):
             alvo = None
-            botao = achar_template(img, ev['botao'], 0.85)
+            if not vigia.falhou(img, configs, status_queue):
+                return
+            botao = None if abas else achar_botao_evento(img, configs)
             if botao:
                 status_queue.put("Abrindo o evento...")
-                toque_longo(botao[0][0], botao[0][1], ms=100)
+                toque_longo(botao[0], botao[1], ms=100)
                 time.sleep(3)
             elif fechar_popup_de_abertura(img, configs):
                 status_queue.put("Fechando popup de abertura do jogo (Offline Gains)...")
@@ -877,6 +958,7 @@ def _evento_natal_loop(app_instance):
                 time.sleep(2)
             continue
         sem_arena = 0
+        vigia.ok()
 
         # 2) Flocos de neve têm prioridade: caem rápido. Toque no ponto exato.
         flocos = achar_flocos(img)

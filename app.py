@@ -145,6 +145,16 @@ class App:
             **{'treino_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_TREINO.items()},
             **{'maq_' + k: resource_path(os.path.join(config.PASTA_IMAGENS, v)) for k, v in config.IMG_MAQUINAS.items()},
             'usar_fila_barras': config.USAR_FILA_BARRAS,
+            'pasta_corrompido': resource_path(os.path.join(config.PASTA_IMAGENS, config.PASTA_CORROMPIDO)),
+            'corr_offset': config.CORR_OFFSET_TOQUE,
+            'corr_toques': config.CORR_TOQUES,
+            'corr_pausa': config.CORR_PAUSA,
+            'corr_fim_evento': config.CORR_FIM_EVENTO,
+            'corr_payback': config.CORR_PAYBACK,
+            'corr_peso_moeda': config.CORR_PESO_MOEDA,
+            'corr_inimigo': dict(config.CORR_INIMIGO),
+            'vigia_segundos': config.VIGIA_SEGUNDOS,
+            'vigia_reaberturas': config.VIGIA_REABERTURAS,
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),
         }
         return configs
@@ -224,8 +234,8 @@ class App:
                         b.config(state="normal")
                     self.stop_button.config(state="disabled")
 
-                    self.status_melhorias_label.config(text="Tarefa finalizada.")
-                    self.status_natal_label.config(text="Tarefa finalizada.")
+                    if not self.status_natal_label.cget("text").startswith("ATENÇÃO"):   # não apaga o alerta
+                        self.status_natal_label.config(text="Tarefa finalizada.")
                     self.status_invocacao_label.config(text="Tarefa finalizada.")
                     self.status_jornada_label.config(text="Tarefa finalizada.")
                     self.status_obelisk_label.config(text="Tarefa finalizada.")
