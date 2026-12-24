@@ -26,6 +26,7 @@ class App:
         self.estrelas_escolhidas = ()
         self.modo_economico = True
         self.comprar_velocidade = True
+        self.comprar_bombas = True
         self.gerir_bombas = True
         self.root.geometry("450x340")
 
@@ -85,6 +86,9 @@ class App:
         self.check_var_velocidade = tk.BooleanVar(value=True)
         ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_velocidade,
                         text="Comprar velocidade 2x dos lootbugs (gasta gemas)").pack()
+        self.check_var_bombas10 = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_bombas10,
+                        text="Comprar recarga de bombas 10x dos lootbugs (gasta gemas)").pack()
         self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
         self.start_natal_button.pack(padx=5, pady=10)
         # Compras de melhorias dentro do Natal: o farm e as compras se alternam na mesma automação
@@ -155,6 +159,9 @@ class App:
             'base_gem_cheia': config.BASE_GEM_CHEIA,
             'base_comprar_velocidade': self.comprar_velocidade,
             'base_velocidade_preco_max': config.BASE_VELOCIDADE_PRECO_MAX,
+            'base_comprar_bombas': self.comprar_bombas,
+            'base_bombas_preco_max': config.BASE_BOMBAS_PRECO_MAX,
+            'base_bombas_min': config.BASE_BOMBAS_MIN,
             'base_gemas_reserva': config.BASE_GEMAS_RESERVA,
             'base_velocidade_min': config.BASE_VELOCIDADE_MIN,
             'base_estrelas': self.estrelas_escolhidas,
@@ -229,6 +236,7 @@ class App:
         self.estrelas_escolhidas = {'Nenhuma': (), 'Todas': config.BASE_ESTRELAS}.get(escolha, (escolha,))
         self.modo_economico = self.check_var_economico.get()
         self.comprar_velocidade = self.check_var_velocidade.get()
+        self.comprar_bombas = self.check_var_bombas10.get()
         self.gerir_bombas = self.check_var_bombas.get()
         self._iniciar_automacao(obelisk_miner, 'obelisk')
 

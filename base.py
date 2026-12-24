@@ -3,9 +3,9 @@
 #  - andar Golden Rainbow: o jogo pausa os drones e espera o jogador; o robô usa 1 Transmuter e 1 Bomb of Plenty
 #    (https://shminer.miraheze.org/wiki/Guides/Grainbow_Strategy)
 #  - estrelas: toca nas que passam voando e, se pedido, muda para o andar da estrela escolhida
-#  - lootbugs: a recompensa grátis e, se ligado, a oferta "Game Speed 2x" com gemas (as outras são fechadas no X)
+#  - lootbugs: a recompensa grátis e, se ligado, as ofertas "Game Speed 2x" e "Bomb Recharge 10x" com gemas (as outras são fechadas no X)
 #  - Freebie da loja, quando há algum guardado
-# Fora a velocidade 2x dos lootbugs, nunca gasta gemas. Nunca gasta dinheiro.
+# Fora a velocidade 2x e a recarga de bombas 10x dos lootbugs, nunca gasta gemas. Nunca gasta dinheiro.
 
 import ctypes
 import json
@@ -318,80 +318,89 @@ def achar_x(img, cfg):
     return p[0] if p else None
 
 
-def ler_oferta_velocidade(img, cfg):
-    """(preço, gemas que você tem) se a janela oferece Game Speed 2x por gemas; None em qualquer outra oferta."""
-    if not S.achar_template(img[:, 560:920], tpl(cfg, 'oferta_velocidade'), 0.95, y0=800, y1=880) or \
+# Ofertas pagas que o robô pode comprar; as outras são sempre fechadas no X. Templates: oferta_<nome>.png (texto) e
+# oferta_icone_<nome>.png.
+OFERTAS = {'velocidade': 'Velocidade 2x', 'bombas': 'Recarga de bombas 10x'}
+
+
+def ler_oferta(img, cfg, nome):
+    """(preço, gemas que você tem) se a janela oferece `nome` por gemas; None em qualquer outra oferta."""
+    if not S.achar_template(img[:, 560:920], tpl(cfg, 'oferta_' + nome), 0.95, y0=800, y1=880) or \
             not S.achar_template(img[:, 630:850], tpl(cfg, 'gema_botao'), 0.95, y0=1020, y1=1100):
         return None
     preco, gemas = A.ler_numero(img[1036:1080, 645:748]), A.ler_numero(img[50:90, 632:800])
     return (preco, gemas) if preco and gemas is not None else None
 
 
-def esperar_oferta_velocidade(cfg, img, stop):
-    """O aviso da recompensa grátis cobre o texto da oferta por alguns segundos. O ícone diz se vale esperar;
-    a compra só segue com ícone, texto, preço e gemas lidos."""
+def esperar_oferta(cfg, img, stop):
+    """(nome, (preço, gemas)) da oferta, ou None. O aviso da recompensa grátis cobre o texto por alguns segundos.
+    O ícone diz se vale esperar; a compra só segue com ícone, texto, preço e gemas lidos."""
+    nome = None
     for _ in range(3):
-        if img is not None and S.achar_template(img[:, 680:800], tpl(cfg, 'oferta_icone_velocidade'), 0.9,
-                                                y0=620, y1=740):
-            break
+        if img is not None:
+            nome = next((n for n in OFERTAS if cfg['base_comprar_' + n] and S.achar_template(
+                img[:, 680:800], tpl(cfg, 'oferta_icone_' + n), 0.9, y0=620, y1=740)), None)
+            if nome:
+                break
         time.sleep(0.3)
         img = S.screenshot_array()
     else:
         return None
     fim = time.time() + 8
     while time.time() < fim and not stop.is_set():
-        oferta = ler_oferta_velocidade(img, cfg) if img is not None else None
+        oferta = ler_oferta(img, cfg, nome) if img is not None else None
         if oferta:
-            return oferta
+            return nome, oferta
         time.sleep(0.3)
         img = S.screenshot_array()
     return None
 
 
-def comprar_velocidade(cfg, img, q, stop):
-    """Compra a velocidade 2x se o preço e a reserva de gemas permitirem. Retorna True se as gemas baixaram."""
-    if not cfg['base_comprar_velocidade']:
-        return False
-    oferta = esperar_oferta_velocidade(cfg, img, stop)
-    if not oferta or stop.is_set():
-        return False
-    preco, gemas = oferta
-    if preco > cfg['base_velocidade_preco_max'] or gemas - preco < cfg['base_gemas_reserva']:
-        q.put(f"Velocidade 2x por {preco} gemas recusada (você tem {gemas})")
-        return False
+def comprar_oferta(cfg, img, q, stop):
+    """Compra a oferta se ela estiver ligada e o preço e a reserva de gemas permitirem. Retorna o nome dela se as
+    gemas baixaram; None se não comprou."""
+    if not any(cfg['base_comprar_' + n] for n in OFERTAS):
+        return None
+    achada = esperar_oferta(cfg, img, stop)
+    if not achada or stop.is_set():
+        return None
+    nome, (preco, gemas) = achada
+    if preco > cfg[f'base_{nome}_preco_max'] or gemas - preco < cfg['base_gemas_reserva']:
+        q.put(f"{OFERTAS[nome]} por {preco} gemas recusada (você tem {gemas})")
+        return None
     nova = S.screenshot_array()                   # confere de novo logo antes do toque
-    if nova is None or ler_oferta_velocidade(nova, cfg) != oferta:
-        return False
+    if nova is None or ler_oferta(nova, cfg, nome) != (preco, gemas):
+        return None
     tocar(*BOTAO_OFERTA)
     for _ in range(6):
         time.sleep(0.4)
         img = S.screenshot_array()
         depois = A.ler_numero(img[50:90, 632:800]) if img is not None else None
         if depois is not None and gemas - preco <= depois < gemas:
-            q.put(f"Velocidade 2x comprada por {preco} gemas (restam {depois})")
-            return True
-    q.put("Velocidade 2x: não consegui confirmar a compra")
-    return False
+            q.put(f"{OFERTAS[nome]}: comprada por {preco} gemas (restam {depois})")
+            return nome
+    q.put(f"{OFERTAS[nome]}: não consegui confirmar a compra")
+    return None
 
 
 def pegar_lootbug(cfg, ponto, q, stop):
-    """Tocar já dá a recompensa grátis; a oferta paga só é aceita se for velocidade 2x. Retorna
-    (havia lootbug, comprou velocidade). Um toque só: um segundo toque poderia cair no botão de gemas da janela."""
+    """Tocar já dá a recompensa grátis; a oferta paga só é aceita se estiver em OFERTAS. Retorna (havia lootbug,
+    nome da oferta comprada). Um toque só: um segundo toque poderia cair no botão de gemas da janela."""
     tocar(*LOOTBUGS[ponto])
     for espera in (0.5, 0.4, 0.4, 0.6, 0.8, 1.0):
         time.sleep(espera)
         img = S.screenshot_array()
         if img is None or stop.is_set() or no_mapa(img, cfg):
-            return False, False
+            return False, None
         if achar_x(img, cfg):
-            comprou = comprar_velocidade(cfg, img, q, stop)
+            comprou = comprar_oferta(cfg, img, q, stop)
             img = S.screenshot_array()            # a janela pode ter fechado sozinha com a compra
             x = achar_x(img, cfg) if img is not None else None
             if x:
                 tocar(*x)
             time.sleep(0.6)
             return True, comprou
-    return False, False
+    return False, None
 
 
 def pegar_freebie(cfg, q, stop):
@@ -576,7 +585,7 @@ def farm_base(cfg, q, stop):
         return
     S.abrir_jogo(cfg['pacote_obelisk'])
     vigia = S.Vigia(cfg['vigia_segundos'], cfg['vigia_reaberturas'])
-    total = dict(gr=0, estrelas=0, lootbugs=0, freebies=0, velocidade=0)
+    total = dict(gr=0, estrelas=0, lootbugs=0, freebies=0, velocidade=0, bombas=0)
     arco, prox_loja, prox_lootbug, prox_status, estrela_em = None, 0.0, 0.0, 0.0, None
     falhas_gr = ponto = 0
     vel_fim, fim_normal = 0.0, None
@@ -691,6 +700,8 @@ def farm_base(cfg, q, stop):
             # seguidas manteriam o jogo aberto sem fim. Assim ela passa do normal em no máximo uma duração.
             pode = not cfg['base_sessao_min'] or (fim_normal is not None and max(vel_fim, agora) < fim_normal)
             cfg_bug = cfg if pode else {**cfg, 'base_comprar_velocidade': False}
+            if cfg['base_sessao_min'] and (fim_normal is None or agora >= fim_normal):
+                cfg_bug = {**cfg_bug, 'base_comprar_bombas': False}     # mesma regra: não estica a sessão sem fim
             achou, comprou = pegar_lootbug(cfg_bug, ponto, q, stop)
             ponto = (ponto + 1) % len(LOOTBUGS)
             prox_lootbug = time.time() + (0 if achou else 4)
@@ -698,11 +709,14 @@ def farm_base(cfg, q, stop):
                 total['lootbugs'] += 1
                 q.put(f"Lootbug coletado ({total['lootbugs']})")
             if comprou:
-                total['velocidade'] += 1
+                total[comprou] += 1
+            if comprou == 'velocidade':
                 # Não desperdiça o que foi pago: a sessão só fecha quando a velocidade comprada acabar.
                 vel_fim = max(vel_fim, time.time()) + cfg['base_velocidade_min'] * 60
                 if fim_sessao is not None:
                     fim_sessao = max(fim_sessao, vel_fim)
+            elif comprou == 'bombas' and fim_sessao is not None:
+                fim_sessao = max(fim_sessao, time.time() + cfg['base_bombas_min'] * 60)
             continue
 
         # 5) Estrelas: elas mudam de andar às xx:00 e xx:30. Com várias na lista, reveza: a chance de aparecer é
@@ -737,7 +751,8 @@ def farm_base(cfg, q, stop):
         if agora >= prox_status:
             prox_status = agora + 10
             q.put(f"Farm base | Golden Rainbow: {total['gr']} | estrelas tocadas: {total['estrelas']} | "
-                  f"lootbugs: {total['lootbugs']} | velocidade 2x: {total['velocidade']} | loja: {total['freebies']}")
+                  f"lootbugs: {total['lootbugs']} | velocidade 2x: {total['velocidade']} | "
+                  f"bombas 10x: {total['bombas']} | loja: {total['freebies']}")
         stop.wait(0.05)
 
 

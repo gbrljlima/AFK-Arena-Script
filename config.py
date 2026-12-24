@@ -142,10 +142,12 @@ BASE_MINUTOS_FREEBIE = 60                # intervalo entre idas à loja (cabem 1
 # que os Freebies levam para encher). Medido: o jogo aberto usa ~7% da CPU (Ryzen 5 5600X) e ~5% da GPU.
 BASE_SESSAO_MIN = 15
 BASE_PAUSA_MIN = 105
-# Oferta "Game Speed 2x" dos lootbugs: única compra com gemas que o farm base faz (dá para desligar na janela)
+# Oferta "Game Speed 2x" e "Bomb Recharge 10x" dos lootbugs: únicas compras com gemas do farm base (dá para desligar na janela)
 BASE_VELOCIDADE_PRECO_MAX = 20           # acima disso não compra (preço visto: 14)
+BASE_BOMBAS_PRECO_MAX = 20               # idem (preço visto: 14)
 BASE_GEMAS_RESERVA = 0                   # nunca deixa você com menos gemas que isto
 BASE_VELOCIDADE_MIN = 12.3               # duração vista: 12:19. A sessão do modo econômico espera ela acabar
+BASE_BOMBAS_MIN = 2.5                    # recarga 10x: duração vista 2:27. A sessão também espera ela acabar
 BASE_GEM_CHEIA = 900                     # acima disso a Gem Bomb é gasta antes (máximo visto: 1036)
 BASE_ESTRELA_MINUTOS = 5                 # opção "Todas": tempo no andar de cada estrela antes de ir à próxima
 BASE_ESTRELAS = ('Aries', 'Taurus', 'Gemini')   # na ordem da lista do jogo; templates em imagens/base/estrela_<nome>.png
