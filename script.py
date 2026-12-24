@@ -5,6 +5,8 @@ import subprocess
 import os
 import struct
 import time
+import cv2
+import numpy as np
 import pyautogui
 import sqlite3
 import traceback
@@ -224,27 +226,6 @@ def clicar_na_base_da_imagem(posicao, offset_y=10):
     # Chama a função de clique do emulador com as novas coordenadas
     clique_no_emulador(centro_x, base_y)
 
-def tirar_screenshot_emulador():
-    global device
-
-    if device is None:
-        print("Reconectando para tirar print...")
-        if not conectar_device():
-            return None
-    try:
-        # O método .screencap() retorna bytes (b'\x89PNG...')
-        dados_imagem = device.screencap()
-        
-        caminho_arquivo = "screenshot.png"
-        
-        # 'wb' significa Write Binary (Gravação Binária)
-        with open(caminho_arquivo, "wb") as f:
-            f.write(dados_imagem)     
-        return caminho_arquivo
-
-    except Exception as e:
-        print(f"Erro ao tirar screenshot: {e}")
-        return None
 def salvar_print_vitoria():
     global device
 
@@ -276,8 +257,9 @@ def salvar_print_vitoria():
 
 # --- Funções de Lógica do Jogo ---
 def procurar_multiplas_imagens(lista_de_caminhos, confianca, grayscale=True):
-    screenshot_path = tirar_screenshot_emulador()
-    if not screenshot_path:
+    # Em memória: gravar a tela em disco falhava em silêncio quando o programa rodava numa pasta protegida.
+    tela = screenshot_array()
+    if tela is None:
         return {}
 
     resultados = {}
@@ -285,7 +267,7 @@ def procurar_multiplas_imagens(lista_de_caminhos, confianca, grayscale=True):
         try:
             # grayscale=True ignora variações de cor; use False quando a cor importa
             # (ex.: botão Claim ativo = verde, desabilitado = cinza)
-            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, screenshot_path, confidence=confianca, grayscale=grayscale)
+            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, tela, confidence=confianca, grayscale=grayscale)
             
             if resultados[caminho_imagem] is not None:
                 print(f"-> SUCESSO: Imagem '{os.path.basename(caminho_imagem)}' encontrada!")
@@ -550,6 +532,27 @@ def rolar_loja(largura, altura, para_baixo=True):
     executar_adb(f"input swipe {x} {inicio} {x} {fim} 500")
 
 
+def loja_no_topo(img):
+    """A barra de rolagem (cinza, na borda direita) está encostada no alto da lista."""
+    return float(img[240:300, 1069:1075].min(2).mean()) > 55
+
+
+def subir_loja(largura, altura, configs, status_queue, stop_event):
+    """Leva a loja ao topo: ela reabre onde ficou, e abaixo do Claim a busca (que só desce) nunca o acharia.
+
+    Retorna False se uma compra abriu no caminho."""
+    for _ in range(15):
+        img = screenshot_array()
+        if stop_event.is_set() or (img is not None and loja_no_topo(img)):
+            break
+        rolar_loja(largura, altura, para_baixo=False)
+        time.sleep(0.5)
+        if cancelar_compra_se_aberta(configs, status_queue):
+            return False
+    time.sleep(0.5)
+    return True
+
+
 def _coletar_claim(img, configs, status_queue, stop_event):
     """Abre a loja, rola até o Claim e clica. Retorna True se clicou no Claim."""
     conf = configs['confianca']
@@ -560,6 +563,10 @@ def _coletar_claim(img, configs, status_queue, stop_event):
     for tentativa in range(1, 4):
         status_queue.put("Procurando o botão Claim...")
         tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
+        if not tela.get(img['claim']):
+            if not subir_loja(largura, altura, configs, status_queue, stop_event):
+                return False
+            tela = procurar_multiplas_imagens([img['claim']], conf_claim, grayscale=False)
         rolagens = 0
         while not tela.get(img['claim']) and rolagens < 10 and not stop_event.is_set():
             rolar_loja(largura, altura)
@@ -595,7 +602,8 @@ def _coletar_claim(img, configs, status_queue, stop_event):
 def obelisk_miner(app_instance):
     status_queue = app_instance.status_queue
     try:
-        _obelisk_loop(app_instance)
+        import base                         # aqui dentro: base.py importa este módulo
+        base.farm_base(app_instance.get_configs(), status_queue, app_instance.stop_event)
     except Exception as e:
         print(f"ERRO no obelisk_miner: {e}")
         traceback.print_exc()
@@ -605,16 +613,184 @@ def obelisk_miner(app_instance):
         status_queue.put("DONE")
 
 
-def _obelisk_loop(app_instance):
+# ===================== Evento de Natal (Obelisk Miner) =====================
+# Ordem das imagens em config.LISTA_EVENTO_NATAL (só dá nome a cada uma)
+NOMES_EVENTO = ('bola', 'leite', 'arena', 'botao', 'pao', 'presente', 'sino', 'bola_d', 'leite_d', 'sino_d')
+_cache_templates = {}
+
+
+def _template(caminho):
+    if caminho not in _cache_templates:
+        t = cv2.imread(caminho)
+        if t is None:
+            raise FileNotFoundError(f"Template não encontrado: {caminho}")
+        _cache_templates[caminho] = t
+    return _cache_templates[caminho]
+
+
+def screenshot_array():
+    """Screenshot do emulador direto em memória (BGR), sem gravar em disco."""
+    global device
+    if device is None and not conectar_device():
+        return None
+    try:
+        return cv2.imdecode(np.frombuffer(device.screencap(), np.uint8), cv2.IMREAD_COLOR)
+    except Exception as e:
+        print(f"Erro ao capturar a tela: {e}")
+        device = None
+        return None
+
+
+def achar_template(img, caminho, limiar=0.8, y0=0, y1=None, distancia_min=40):
+    """Centros (x, y) de todas as ocorrências do template na faixa vertical y0..y1."""
+    t = _template(caminho)
+    faixa = img[y0:y1]
+    if faixa.shape[0] < t.shape[0] or faixa.shape[1] < t.shape[1]:
+        return []
+    r = cv2.matchTemplate(faixa, t, cv2.TM_CCOEFF_NORMED)
+    ys, xs = np.where(r >= limiar)
+    centros = []
+    for _, x, y in sorted(zip(r[ys, xs], xs, ys), reverse=True):
+        cx, cy = int(x + t.shape[1] // 2), int(y + y0 + t.shape[0] // 2)
+        if all((cx - a) ** 2 + (cy - b) ** 2 > distancia_min ** 2 for a, b in centros):
+            centros.append((cx, cy))
+    return centros
+
+
+def achar_flocos(img, y0=330, y1=1430):
+    """Flocos de neve caindo. O template não serve (eles giram e mudam de tamanho),
+    então detecta por cor: ciano claro, em manchas grandes."""
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    m = ((h >= 85) & (h <= 105) & (s >= 60) & (s <= 200) & (v >= 225)).astype(np.uint8) * 255
+    m[:y0] = 0
+    m[y1:] = 0
+    m = cv2.dilate(m, np.ones((9, 9), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    return [(int(cen[i][0]), int(cen[i][1])) for i in range(1, n) if st[i][4] > 1500]
+
+
+def achar_manchas_douradas(img, y0=366, y1=1425, x0=160, x1=920):
+    """Manchas grandes e arredondadas de dourado vivo dentro da arena (candidatas a RECURSO DOURADO).
+    Só serve para descobrir sprites novos: o robô salva o recorte quando nenhum template o reconhece.
+    Retorna (x, y, largura, altura) de cada mancha."""
+    hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).astype(np.uint8) * 255
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))     # tira letras finas ("+12 coins")
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        if area >= 700 and 36 <= w <= 100 and 36 <= h <= 100 and 0.6 <= w / h <= 1.6:
+            out.append((int(cen[i][0]) + x0, int(cen[i][1]) + y0, w, h))
+    return out
+
+
+def _pixels_ouro(img, cx, cy, r=32):
+    """Quantos pixels dourados vivos há num quadrado de 2r ao redor de (cx, cy)."""
+    hsv = cv2.cvtColor(img[max(0, cy - r):cy + r, max(0, cx - r):cx + r], cv2.COLOR_BGR2HSV)
+    return int(((hsv[..., 0] >= 15) & (hsv[..., 0] <= 35) & (hsv[..., 1] >= 150) & (hsv[..., 2] >= 200)).sum())
+
+
+def toque_longo(x, y, repeticoes=1, ms=70):
+    """Toque mantido (o jogo ignora toques instantâneos). Várias repetições num comando só."""
+    cmd = " ; ".join([f"input swipe {int(x)} {int(y)} {int(x)} {int(y)} {ms}"] * repeticoes)
+    executar_adb(cmd)
+
+
+def fechar_popup_de_abertura(img, configs):
+    """Fecha os popups que o jogo mostra ao abrir: 'Offline Gains' (botão vermelho Confirm) e, em seguida,
+    o resumo dos ganhos (botão vermelho Close). Os dois botões ficam no mesmo lugar, no pé da tela, e
+    cobrem o mapa: sem isso o robô esperava o botão do evento para sempre (perdeu uma noite inteira assim).
+    Chame só quando nem a arena nem o botão do evento aparecem. Retorna True se tocou em algum botão."""
+    caminhos = dict(zip(NOMES_OBELISK, configs['caminhos_obelisk']))
+    for chave in ('confirm', 'close'):
+        achados = achar_template(img, caminhos[chave], 0.85, y0=1650, y1=1900)
+        if achados:
+            cx, cy = achados[0]
+            print(f"Popup de abertura ({chave}) em ({cx}, {cy}); fechando...")
+            toque_longo(cx, cy, ms=100)
+            time.sleep(3)
+            return True
+    return False
+
+
+class Vigia:
+    """Percebe quando o robô perdeu o evento de vista (tela nova, popup, emulador fechado). Antes ele só
+    esperava, às vezes a noite inteira. Agora salva a tela, avisa e reabre o jogo; se não adiantar, desiste."""
+
+    def __init__(self, segundos, reaberturas):
+        self.segundos, self.limite = segundos, reaberturas
+        self.desde, self.reaberturas, self.desistiu = None, 0, False
+
+    def ok(self):
+        self.desde, self.reaberturas = None, 0
+
+    def falhou(self, img, configs, status_queue):
+        """Chame a cada vez que o evento não for achado. Retorna False quando é hora de parar."""
+        agora = time.time()
+        if self.desde is None:
+            self.desde = agora
+        if agora - self.desde < self.segundos:
+            return True
+        self.desde = None
+        self._registrar(img)
+        if self.reaberturas >= self.limite:
+            self.desistiu = True
+            status_queue.put("ATENÇÃO: evento não encontrado mesmo reabrindo o jogo. Parei; veja debug_evento/.")
+            return False
+        self.reaberturas += 1
+        status_queue.put(f"ATENÇÃO: evento sumiu. Reabrindo o jogo ({self.reaberturas}/{self.limite})...")
+        if not abrir_bluestacks(configs['caminho_bluestacks']):
+            return True
+        executar_adb("input keyevent 3")          # minimiza antes de fechar, para o jogo salvar
+        time.sleep(5)
+        executar_adb(f"am force-stop {configs['pacote_obelisk']}")
+        time.sleep(2)
+        abrir_jogo(configs['pacote_obelisk'])
+        return True
+
+    @staticmethod
+    def _registrar(img):
+        os.makedirs("debug_evento", exist_ok=True)
+        nome = f"{datetime.now():%Y-%m-%d_%H-%M-%S}"
+        with open(os.path.join("debug_evento", "log.txt"), "a", encoding="utf-8") as f:
+            f.write(f"{nome} evento não encontrado ({'sem imagem do emulador' if img is None else 'tela salva'})\n")
+        if img is not None and len(os.listdir("debug_evento")) < 40:
+            cv2.imwrite(os.path.join("debug_evento", nome + ".png"), img)
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:
+            pass
+
+
+def achar_botao_evento(img, configs):
+    """Botão do evento no mapa principal, no modo normal (ciano) ou no Corrupted Mode (roxo)."""
+    import corrompido
+    pos = achar_template(img, configs['botao_evento'], 0.85)
+    return pos[0] if pos else corrompido.botao_evento(img, configs)
+
+
+def evento_natal(app_instance):
+    status_queue = app_instance.status_queue
+    try:
+        _evento_natal_loop(app_instance)
+    except Exception as e:
+        print(f"ERRO no evento_natal: {e}")
+        traceback.print_exc()
+        status_queue.put(f"ERRO: {e}")
+    finally:
+        status_queue.put("DONE")
+
+
+def _evento_natal_loop(app_instance):
+    import corrompido                       # aqui dentro: corrompido.py importa este módulo
     status_queue = app_instance.status_queue
     stop_event = app_instance.stop_event
     configs = app_instance.get_configs()
-    conf = configs['confianca']
-
-    caminhos = configs['caminhos_obelisk']
-    if len(caminhos) != len(NOMES_OBELISK):
-        raise ValueError("LISTA_OBELISK não bate com NOMES_OBELISK em script.py")
-    img = dict(zip(NOMES_OBELISK, caminhos))
+    ev = dict(zip(NOMES_EVENTO, configs['caminhos_evento']))
+    offset = configs['offset_arena']
 
     status_queue.put("Iniciando ambiente...")
     if not abrir_bluestacks(configs['caminho_bluestacks']):
@@ -622,90 +798,140 @@ def _obelisk_loop(app_instance):
         return
     abrir_jogo(configs['pacote_obelisk'])
 
-    desconhecidos = 0
+    flocos_clicados = 0
+    recursos_coletados = 0
+    alvo = None            # (tipo, posição) do recurso em coleta
+    toques_no_alvo = 0
+    ultima_guarda = 0.0
+    sem_arena = 0
+    ignorados = []         # (x, y, até quando): itens abandonados, para não ficar preso neles
+    candidatos_dourados = []   # [x, y, visto desde, já salvo]: manchas douradas sem template
+    vigia = getattr(app_instance, 'vigia', None) or Vigia(configs['vigia_segundos'], configs['vigia_reaberturas'])
+
     while not stop_event.is_set():
-        # O estado é recalculado do zero a cada iteração: nada fica "preso" do ciclo anterior.
-        if cancelar_compra_se_aberta(configs, status_queue):
-            time.sleep(2)
-            continue
-        res = procurar_multiplas_imagens(caminhos, conf)
-        time.sleep(1)
-
-        if res.get(img['confirm']):
-            estado = "CONFIRM"
-        elif res.get(img['close']):
-            estado = "CLOSE"
-        elif res.get(img['lootbug1']) or res.get(img['lootbug2']):
-            estado = "LOOTBUG"
-        elif res.get(img['loja']):
-            estado = "LOJA"
-        elif res.get(img['x']):
-            estado = "FECHAR_X"
-        else:
-            estado = "DESCONHECIDO"
-
-        if estado != "DESCONHECIDO":
-            desconhecidos = 0
-
-        if estado in ("CONFIRM", "CLOSE", "FECHAR_X"):
-            chave = {"CONFIRM": "confirm", "CLOSE": "close", "FECHAR_X": "x"}[estado]
-            status_queue.put(f"Fechando popup ({chave})...")
-            clicar_na_base_da_imagem(res.get(img[chave]))
-            time.sleep(3)
-
-        elif estado == "LOOTBUG":
-            status_queue.put("Lootbug encontrado. Clicando...")
-            clicar_na_base_da_imagem(res.get(img['lootbug1']) or res.get(img['lootbug2']))
-            # O X que aparece depois é tratado no próprio loop (estado FECHAR_X).
-            time.sleep(3)
-
-        elif estado == "LOJA":
-            status_queue.put("Na Loja. Clicando...")
-            clicar_na_base_da_imagem(res.get(img['loja']))
-            time.sleep(5)  # espera a loja abrir completamente
-
-            if not _coletar_claim(img, configs, status_queue, stop_event):
-                if stop_event.is_set():
-                    break
-                status_queue.put("Claim não encontrado. Nova tentativa em 1 min...")
-                if stop_event.wait(60):
-                    break
+        # Guarda contra compras acidentais, a cada ~10 s.
+        if time.time() - ultima_guarda > 10:
+            ultima_guarda = time.time()
+            if cancelar_compra_se_aberta(configs, status_queue):
                 continue
 
-            status_queue.put("Fechando o jogo com segurança...")
-            fechar_jogo_seguro(configs['pacote_obelisk'])
+        img = screenshot_array()
+        if img is None:
+            if not vigia.falhou(None, configs, status_queue):
+                return
+            time.sleep(2)
+            continue
 
-            espera_interrompida = False
-            minutos = configs.get('minutos_obelisk', 40)
-            for minuto_atual in range(minutos, 0, -1):
-                status_queue.put(f"Pausa: Retorna em {minuto_atual} min...")
-                if stop_event.wait(60):
-                    espera_interrompida = True
-                    break
-            if espera_interrompida or stop_event.is_set():
-                status_queue.put("Espera cancelada pelo usuário.")
-                break
+        # 0) Corrupted Mode (depois da onda 100): outra tela, outro farm.
+        abas = corrompido.abas_visiveis(img, configs)
+        if abas and corrompido.evento_corrompido(img):
+            alvo = None
+            if not corrompido.na_luta(img, configs):
+                status_queue.put("Voltando para a aba Fight...")
+                toque_longo(*corrompido.ABA_FIGHT, ms=100)
+                if not vigia.falhou(img, configs, status_queue):
+                    return
+                stop_event.wait(2)
+                continue
+            vigia.ok()
+            tocados = corrompido.coletar(img, configs)
+            recursos_coletados += tocados
+            status_queue.put(f"Corrupted Mode: {tocados} minérios na tela | tocados no total: {recursos_coletados}")
+            stop_event.wait(configs['corr_pausa'])
+            continue
 
-            status_queue.put("Tempo esgotado! Reabrindo o Obelisk...")
-            if not abrir_bluestacks(configs['caminho_bluestacks']):
-                status_queue.put("ERRO: Falha ao reabrir o BlueStacks.")
-                break
-            abrir_jogo(configs['pacote_obelisk'])
-            time.sleep(10)  # pausa curta só pro jogo voltar à tela inicial
+        # 1) Estamos na arena do evento?
+        if not achar_template(img, ev['arena'], 0.85, y0=1400, y1=1530):
+            alvo = None
+            if not vigia.falhou(img, configs, status_queue):
+                return
+            botao = None if abas else achar_botao_evento(img, configs)
+            if botao:
+                status_queue.put("Abrindo o evento...")
+                toque_longo(botao[0], botao[1], ms=100)
+                time.sleep(3)
+            elif fechar_popup_de_abertura(img, configs):
+                status_queue.put("Fechando popup de abertura do jogo (Offline Gains)...")
+            else:
+                sem_arena += 1
+                status_queue.put(f"Aguardando o mapa principal ou o evento... ({sem_arena})")
+                time.sleep(2)
+            continue
+        sem_arena = 0
+        vigia.ok()
 
-        else:  # DESCONHECIDO
-            desconhecidos += 1
-            # Normal quando a recompensa ainda não está pronta: o Loja.png só casa com o
-            # ícone da loja COM a bolinha de notificação.
-            status_queue.put(f"Aguardando a Loja ficar disponível... ({desconhecidos})")
-            if desconhecidos == 10:
-                # Guarda a tela uma vez por sequência, para conferir os templates (Loja.png etc.)
-                try:
-                    os.makedirs("debug_obelisk", exist_ok=True)
-                    destino = os.path.join("debug_obelisk", f"desconhecida_{datetime.now().strftime('%H-%M-%S')}.png")
-                    with open(destino, "wb") as f:
-                        f.write(device.screencap())
-                    print(f"Tela desconhecida salva em {destino}")
-                except Exception as e:
-                    print(f"Falha ao salvar tela desconhecida: {e}")
-            time.sleep(3)
+        # 2) Flocos de neve têm prioridade: caem rápido. Toque no ponto exato.
+        flocos = achar_flocos(img)
+        if flocos:
+            for x, y in flocos[:2]:
+                toque_longo(x, y, ms=60)
+                flocos_clicados += 1
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+            continue
+
+        # 3) Recursos parados (bolas e copos): ~90 px abaixo do item.
+        itens = [('bola', p) for p in achar_template(img, ev['bola'], 0.8, y0=366, y1=1425)]
+        itens += [('leite', p) for p in achar_template(img, ev['leite'], 0.8, y0=366, y1=1425)]
+        itens += [('pao', p) for p in achar_template(img, ev['pao'], 0.8, y0=366, y1=1425)]
+        itens += [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
+        itens += [('sino', p) for p in achar_template(img, ev['sino'], 0.8, y0=366, y1=1425)]
+        # Recursos DOURADOS (rendem 5x) vêm primeiro. Já vimos a bola dourada; os outros tipos ainda
+        # não apareceram: manchas douradas sem template são salvas em debug_dourados/ para virar template.
+        dourados = [('bola_d', p) for p in achar_template(img, ev['bola_d'], 0.8, y0=366, y1=1425)]
+        # Leite e sino dourados: o template do dourado também casa com o comum (0,86-0,90), então só vale
+        # se o sprite tiver ouro de verdade (600+ pixels dourados contra no máximo ~50 no comum).
+        for nome in ('leite_d', 'sino_d'):
+            dourados += [(nome, p) for p in achar_template(img, ev[nome], 0.75, y0=366, y1=1425)
+                         if _pixels_ouro(img, p[0], p[1]) >= 250]
+        # O presente também é prioridade, logo depois dos dourados.
+        presentes = [('presente', p) for p in achar_template(img, ev['presente'], 0.8, y0=366, y1=1425)]
+        # Efeitos de golpe também são dourados, mas somem em menos de 1 s: só vale a mancha que PERMANECE
+        # no mesmo lugar por 3 s (recurso parado).
+        agora = time.time()
+        novos = []
+        for cx, cy, w, h in achar_manchas_douradas(img):
+            if any(abs(cx - p[0]) < 45 and abs(cy - p[1]) < 45 for _, p in dourados):
+                continue
+            ant = next((c for c in candidatos_dourados if abs(c[0] - cx) < 25 and abs(c[1] - cy) < 25), None)
+            novos.append([cx, cy, ant[2] if ant else agora, ant[3] if ant else False])
+        candidatos_dourados = novos
+        for c in candidatos_dourados:
+            if not c[3] and agora - c[2] >= 3.0:
+                c[3] = True
+                pasta = 'debug_dourados'
+                os.makedirs(pasta, exist_ok=True)
+                if len(os.listdir(pasta)) < 40:
+                    cv2.imwrite(os.path.join(pasta, f"{datetime.now():%H%M%S}_{c[0]}x{c[1]}.png"),
+                                img[max(0, c[1] - 60):c[1] + 60, max(0, c[0] - 60):c[0] + 60])
+                    print(f"Mancha dourada desconhecida e parada em ({c[0]}, {c[1]}): recorte salvo em {pasta}/")
+        prioritarios = dourados + presentes
+        # Item comum no mesmo lugar de um prioritário é o mesmo sprite (ex.: sino dourado casa com o sino comum).
+        itens = [i for i in itens if i[0] != 'presente'
+                 and not any(abs(i[1][0] - p[0]) < 45 and abs(i[1][1] - p[1]) < 45 for _, p in prioritarios)]
+        itens = prioritarios + itens
+        # Só itens cuja posição tocada (y + offset) fica dentro da arena (e que não foram abandonados há pouco).
+        itens = [i for i in itens if 400 <= i[1][1] <= 1300]
+        ignorados = [g for g in ignorados if g[2] > time.time()]
+        itens = [i for i in itens if not any(abs(i[1][0] - g[0]) < 60 and abs(i[1][1] - g[1]) < 60 for g in ignorados)]
+
+        if alvo:  # segue o alvo atual (a arena rola devagar)
+            proximos = [i for i in itens if i[0] == alvo[0] and abs(i[1][0] - alvo[1][0]) < 30
+                        and abs(i[1][1] - alvo[1][1]) < 220]
+            if proximos:
+                alvo = min(proximos, key=lambda i: abs(i[1][1] - alvo[1][1]))
+            else:
+                recursos_coletados += 1
+                alvo, toques_no_alvo = None, 0
+        if not alvo and itens:
+            alvo = itens[0]
+            toques_no_alvo = 0
+        if alvo:
+            x, y = alvo[1]
+            toque_longo(x, y + offset, repeticoes=3)
+            toques_no_alvo += 3
+            if toques_no_alvo > 90:   # não está saindo: abandona este item (e o ignora por 45 s)
+                ignorados.append((x, y, time.time() + 45))
+                alvo, toques_no_alvo = None, 0
+            status_queue.put(f"Coletando... flocos tocados: {flocos_clicados} | recursos: {recursos_coletados}")
+        else:
+            time.sleep(0.3)
