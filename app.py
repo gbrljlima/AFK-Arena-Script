@@ -11,6 +11,10 @@ from script import evento_natal
 from auto_upgrades import melhorias_automaticas, natal_com_melhorias
 import sys
 
+if getattr(sys, 'frozen', False):
+    # Logs, banco de dados e andar salvo ficam ao lado do .exe, não importa de onde ele foi aberto.
+    os.chdir(os.path.dirname(sys.executable))
+
 def resource_path(relative_path):
     try:
         # PyInstaller cria uma pasta temporária e armazena o caminho em _MEIPASS

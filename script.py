@@ -226,27 +226,6 @@ def clicar_na_base_da_imagem(posicao, offset_y=10):
     # Chama a função de clique do emulador com as novas coordenadas
     clique_no_emulador(centro_x, base_y)
 
-def tirar_screenshot_emulador():
-    global device
-
-    if device is None:
-        print("Reconectando para tirar print...")
-        if not conectar_device():
-            return None
-    try:
-        # O método .screencap() retorna bytes (b'\x89PNG...')
-        dados_imagem = device.screencap()
-        
-        caminho_arquivo = "screenshot.png"
-        
-        # 'wb' significa Write Binary (Gravação Binária)
-        with open(caminho_arquivo, "wb") as f:
-            f.write(dados_imagem)     
-        return caminho_arquivo
-
-    except Exception as e:
-        print(f"Erro ao tirar screenshot: {e}")
-        return None
 def salvar_print_vitoria():
     global device
 
@@ -278,8 +257,9 @@ def salvar_print_vitoria():
 
 # --- Funções de Lógica do Jogo ---
 def procurar_multiplas_imagens(lista_de_caminhos, confianca, grayscale=True):
-    screenshot_path = tirar_screenshot_emulador()
-    if not screenshot_path:
+    # Em memória: gravar a tela em disco falhava em silêncio quando o programa rodava numa pasta protegida.
+    tela = screenshot_array()
+    if tela is None:
         return {}
 
     resultados = {}
@@ -287,7 +267,7 @@ def procurar_multiplas_imagens(lista_de_caminhos, confianca, grayscale=True):
         try:
             # grayscale=True ignora variações de cor; use False quando a cor importa
             # (ex.: botão Claim ativo = verde, desabilitado = cinza)
-            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, screenshot_path, confidence=confianca, grayscale=grayscale)
+            resultados[caminho_imagem] = pyautogui.locate(caminho_imagem, tela, confidence=confianca, grayscale=grayscale)
             
             if resultados[caminho_imagem] is not None:
                 print(f"-> SUCESSO: Imagem '{os.path.basename(caminho_imagem)}' encontrada!")
