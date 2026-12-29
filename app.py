@@ -12,7 +12,7 @@ from auto_upgrades import melhorias_automaticas, natal_com_melhorias
 import sys
 
 if getattr(sys, 'frozen', False):
-    # Logs, banco de dados e andar salvo ficam ao lado do .exe, não importa de onde ele foi aberto.
+    # Logs e banco de dados ficam ao lado do .exe, não importa de onde ele foi aberto.
     os.chdir(os.path.dirname(sys.executable))
 
 def resource_path(relative_path):
@@ -74,11 +74,11 @@ class App:
         self.start_jornada_button.pack(padx=5, pady=10)
         self.start_obelisk_button = ttk.Button(self.frame_obelisk, text="Iniciar obelisk", command=self.start_automation_obelisk)
         self.start_obelisk_button.pack(padx=5, pady=10)
-        # Estrelas que o farm base segue (troca de andar quando elas trocam). "Todas" reveza; "Nenhuma" = andar atual.
-        tk.Label(self.frame_obelisk, text="Caçar estrelas:").pack()
+        # Estrela que o robô manda o jogo seguir (Ctrl+F). "Todas" reveza; "A do jogo" não mexe no que você deixou.
+        tk.Label(self.frame_obelisk, text="Seguir estrela (Ctrl+F Stars):").pack()
         self.combo_estrela = ttk.Combobox(self.frame_obelisk, state='readonly', width=12,
-                                          values=('Nenhuma', 'Todas') + config.BASE_ESTRELAS)
-        self.combo_estrela.set('Nenhuma')
+                                          values=('A do jogo', 'Todas') + config.BASE_ESTRELAS)
+        self.combo_estrela.set('A do jogo')
         self.combo_estrela.pack(pady=5)
         self.check_var_economico = tk.BooleanVar(value=True)
         ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_economico,
@@ -237,7 +237,7 @@ class App:
     def start_automation_obelisk(self):
         # Lido aqui, na thread da janela: o tkinter não pode ser usado pela thread da automação.
         escolha = self.combo_estrela.get()
-        self.estrelas_escolhidas = {'Nenhuma': (), 'Todas': config.BASE_ESTRELAS}.get(escolha, (escolha,))
+        self.estrelas_escolhidas = {'A do jogo': (), 'Todas': config.BASE_ESTRELAS}.get(escolha, (escolha,))
         self.modo_economico = self.check_var_economico.get()
         self.comprar_velocidade = self.check_var_velocidade.get()
         self.comprar_bombas = self.check_var_bombas10.get()

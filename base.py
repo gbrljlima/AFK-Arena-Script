@@ -2,13 +2,12 @@
 # Farm do jogo base do Obelisk Miner (o que fica quando os eventos acabam), sempre aberto ou em sessões curtas (modo econômico):
 #  - andar Golden Rainbow: o jogo pausa os drones e espera o jogador; o robô usa 1 Transmuter e 1 Bomb of Plenty
 #    (https://shminer.miraheze.org/wiki/Guides/Grainbow_Strategy)
-#  - estrelas: toca nas que passam voando e, se pedido, muda para o andar da estrela escolhida
+#  - estrelas: toca nas que passam voando e, se pedido, manda o jogo seguir a estrela escolhida (skill Ctrl+F 'Stars')
 #  - lootbugs: a recompensa grátis e, se ligado, as ofertas "Game Speed 2x" e "Bomb Recharge 10x" com gemas (as outras são fechadas no X)
 #  - Freebie da loja, quando há algum guardado
 # Fora a velocidade 2x e a recarga de bombas 10x dos lootbugs, nunca gasta gemas. Nunca gasta dinheiro.
 
 import ctypes
-import json
 import os
 import time
 from datetime import datetime
@@ -25,9 +24,7 @@ BOTAO_STARGAZING = (800, 657)
 BOTAO_FIRE = (790, 1698)
 BOTAO_BOMBAS = (982, 1560)                # abre e fecha o painel de bombas
 BOTAO_AUTO = (143, 1288)                  # "Auto" (vermelho, parado) ou "Stop" (verde, rodando)
-BOTAO_ANDARES = (1010, 790)              # abre o mapa de andares (Floor Select)
 FECHAR_ANDARES = (540, 1558)              # X do mapa de andares (igual nos mundos 1 e 2)
-ARQUIVO_ANDAR = os.path.join('debug_evento', 'seu_andar.json')
 BOTAO_OFERTA = (740, 1058)                # oferta paga do lootbug
 # Os lootbugs esperam sempre nestes pontos (1 ou 3 de cada vez). O visual muda com as skins, então o robô não
 # procura o bicho: toca num ponto por vez e vê se a janela abriu. Um toque sem lootbug não faz nada.
@@ -451,26 +448,44 @@ def voltar_ao_mapa(cfg, q=None):
     return img is not None and no_mapa(img, cfg)
 
 
-def ir_para_estrela(cfg, nome, q, stop):
-    """Abre o Stargazing e toca na seta que leva ao andar onde a estrela está agora."""
+def mapa_de_andares(img, cfg):
+    return bool(S.achar_template(img, tpl(cfg, 'andares_topo'), 0.9, y0=120, y1=200))
+
+
+def _seguindo(img, y):
+    """O botão de seguir fica verde na estrela seguida e vermelho nas outras."""
+    m = cv2.inRange(cv2.cvtColor(img[y - 20:y + 20, 143:183], cv2.COLOR_BGR2HSV), (50, 120, 90), (85, 255, 255))
+    return cv2.countNonZero(m) > 300              # medido: 612 a 640 seguindo, 0 sem seguir
+
+
+def seguir_estrela(cfg, nome, q, stop):
+    """Liga o seguir (Ctrl+F) da estrela no Stargazing: o jogo vai ao andar dela e a acompanha a cada troca.
+    Só toca se ainda não está seguindo (tocar de novo poderia desligar). True se o botão ficou verde."""
     tocar(*BOTAO_MENU)
     time.sleep(1.2)
     tocar(*BOTAO_STARGAZING)
     time.sleep(1.5)
     # O jogo guarda a rolagem da lista: sobe até a primeira estrela (o topo) e só então procura para baixo.
-    ok, subindo, desceu = False, True, 0
+    ok, subindo, desceu, toques = False, True, 0, 0
     for _ in range(16):
         img = S.screenshot_array()
         if img is None or stop.is_set() or \
                 not S.achar_template(img, tpl(cfg, 'stargazing_topo'), 0.85, y0=130, y1=190):
             break
-        p = S.achar_template(img, tpl(cfg, 'estrela_' + nome), 0.9, y0=560, y1=1500)
+        # O botão fica 303 px abaixo do nome: com o nome além de y=1300, ele estaria escondido pelas abas.
+        p = S.achar_template(img, tpl(cfg, 'estrela_' + nome), 0.9, y0=390, y1=1300)
         if p:
-            tocar(163, p[0][1] + 95)              # seta à esquerda do cartão da estrela
-            time.sleep(1.5)
-            ok = True
-            break
-        if subindo and S.achar_template(img, tpl(cfg, 'estrela_' + cfg['base_primeira_estrela']), 0.9, y0=560, y1=1500):
+            y = p[0][1] + 303
+            if _seguindo(img, y):
+                ok = True
+                break
+            if toques == 2:
+                break
+            toques += 1
+            tocar(163, y)
+            time.sleep(2.0)
+            continue
+        if subindo and S.achar_template(img, tpl(cfg, 'estrela_' + cfg['base_primeira_estrela']), 0.9, y0=390, y1=1500):
             subindo = False
         if subindo:
             S.executar_adb("input swipe 1040 500 1040 1550 350")
@@ -485,97 +500,6 @@ def ir_para_estrela(cfg, nome, q, stop):
 
 
 # ----------------------------------------------------------------------------
-# Seu andar: anotado antes de caçar estrelas, para o jogo fechar nele (o ganho offline depende do andar)
-# ----------------------------------------------------------------------------
-def mapa_de_andares(img, cfg):
-    return bool(S.achar_template(img, tpl(cfg, 'andares_topo'), 0.9, y0=120, y1=200))
-
-
-def ler_andar(img, cfg):
-    """(aba do mundo, x, y) do botão verde no mapa de andares; None se o mapa não está aberto ou não dá para ler."""
-    if not mapa_de_andares(img, cfg):
-        return None
-    m = cv2.inRange(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), (50, 150, 120), (80, 255, 255))
-    st = cv2.connectedComponentsWithStats(m)[2][1:]
-    centro = [(int(x + w // 2), int(y + h // 2), w, h) for x, y, w, h, area in st
-              if area > 0.6 * w * h]              # preenchido: descarta linhas do cenário
-    mundos = [c[0] for c in centro if 130 < c[1] < 190 and c[0] > 660 and 45 < c[2] < 70]
-    andares = [c[:2] for c in centro if c[1] > 200 and 100 < c[2] < 135 and 34 < c[3] < 52]
-    return (mundos[0], *andares[0]) if len(mundos) == 1 and len(andares) == 1 else None
-
-
-def nome_andar(andar):
-    primeiro = {700: 1, 790: 43}.get(round(andar[0], -1))   # primeiro andar do mundo 1 e do mundo 2
-    if primeiro is None:
-        return "seu andar"
-    return f"andar {round((andar[2] - 222) / 61.8) * 2 + primeiro + (0 if andar[1] < 600 else 1)}"
-
-
-def _mesmo_andar(a, b):
-    return bool(a and b) and all(abs(i - j) < 20 for i, j in zip(a, b))
-
-
-def _abrir_andares(cfg):
-    tocar(*BOTAO_ANDARES)
-    for _ in range(4):
-        time.sleep(0.6)
-        img = S.screenshot_array()
-        andar = ler_andar(img, cfg) if img is not None else None
-        if andar:
-            return andar
-    return None
-
-
-def andar_atual(cfg, q):
-    """Abre o mapa de andares, lê o andar atual e fecha."""
-    andar = _abrir_andares(cfg)
-    voltar_ao_mapa(cfg, q)
-    return andar
-
-
-def voltar_ao_andar(cfg, andar, q, stop):
-    """Vai ao andar anotado e confere no próprio mapa de andares. True se o jogo está nele."""
-    for _ in range(3):
-        if stop.is_set() or not voltar_ao_mapa(cfg, q):
-            return False
-        atual = _abrir_andares(cfg)
-        if _mesmo_andar(atual, andar):
-            voltar_ao_mapa(cfg, q)
-            return True
-        if atual:
-            if abs(atual[0] - andar[0]) > 20:
-                tocar(andar[0], 158)              # aba do mundo
-                time.sleep(1.0)
-            tocar(*andar[1:])
-            time.sleep(1.5)
-    voltar_ao_mapa(cfg, q)
-    return False
-
-
-def guardar_andar(seu, robo):
-    """Guarda o seu andar e aquele aonde o robô foi: se a automação parar no meio, a próxima sabe voltar."""
-    try:
-        os.makedirs(os.path.dirname(ARQUIVO_ANDAR), exist_ok=True)
-        with open(ARQUIVO_ANDAR, 'w', encoding='utf-8') as f:
-            json.dump({'seu': seu, 'robo': robo}, f)
-    except OSError as e:
-        print(f"Não consegui guardar o andar: {e}")
-
-
-def seu_andar(cfg, q):
-    """O andar em que você deixou o jogo. Se ele ainda está onde o robô parou da última vez, vale o anotado antes."""
-    atual = andar_atual(cfg, q)
-    try:
-        with open(ARQUIVO_ANDAR, encoding='utf-8') as f:
-            salvo = json.load(f)
-        if _mesmo_andar(atual, salvo['robo']) and salvo['seu']:
-            return tuple(salvo['seu'])
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return atual
-
-
-# ----------------------------------------------------------------------------
 # Laço principal
 # ----------------------------------------------------------------------------
 def farm_base(cfg, q, stop):
@@ -586,12 +510,12 @@ def farm_base(cfg, q, stop):
     S.abrir_jogo(cfg['pacote_obelisk'])
     vigia = S.Vigia(cfg['vigia_segundos'], cfg['vigia_reaberturas'])
     total = dict(gr=0, estrelas=0, lootbugs=0, freebies=0, velocidade=0, bombas=0)
-    arco, prox_loja, prox_lootbug, prox_status, estrela_em = None, 0.0, 0.0, 0.0, None
+    arco, prox_loja, prox_lootbug, prox_status = None, 0.0, 0.0, 0.0
     falhas_gr = ponto = 0
     vel_fim, fim_normal = 0.0, None
-    cacar, alvo, prox_troca = cfg['base_estrelas'], -1 if len(cfg['base_estrelas']) > 1 else 0, 0.0
+    seguir, alvo, prox_troca = cfg['base_estrelas'], -1, 0.0   # vazio = não mexe na estrela seguida no jogo
+    falhas_estrela = 0
     bombas_faltam = 0                         # tentativas de gastar as bombas no começo da sessão
-    casa, falhas_casa = None, 0               # seu andar, anotado antes da primeira viagem da sessão
     fim_sessao = None                         # modo econômico: hora de fechar (conta a partir do mapa aberto)
 
     while not stop.is_set():
@@ -624,15 +548,15 @@ def farm_base(cfg, q, stop):
                 fim_sessao = fim_normal = agora + cfg['base_sessao_min'] * 60
                 bombas_faltam = 3 if cfg['base_gerir_bombas'] else 0
             elif agora >= fim_sessao:
-                if casa:
-                    q.put(f"Voltando ao {nome_andar(casa)} antes de fechar...")
-                    if voltar_ao_andar(cfg, casa, q, stop):
-                        guardar_andar(casa, casa)
-                        casa = None                   # anota de novo na próxima sessão: você pode mudar na pausa
-                    elif stop.is_set():
+                # Fechar seguindo a estrela rende 5x mais estrelas offline (wiki, página Offline).
+                if seguir and alvo >= 0:
+                    ok = seguir_estrela(cfg, seguir[alvo], q, stop)
+                    if stop.is_set():
                         return
-                    else:
-                        q.put(f"ATENÇÃO: não consegui voltar ao {nome_andar(casa)}.")
+                    if voce_jogando():
+                        continue
+                    q.put(f"Fechando com {seguir[alvo]} seguida." if ok
+                          else f"ATENÇÃO: não confirmei que o jogo está seguindo {seguir[alvo]}.")
                 if cfg['base_gerir_bombas']:
                     ok = preparar_bombas_para_fechar(cfg, q, stop)
                     if stop.is_set():
@@ -645,7 +569,7 @@ def farm_base(cfg, q, stop):
                         S.Vigia._registrar(S.screenshot_array())
                 if not _pausa_com_jogo_fechado(cfg, q, stop):
                     return
-                estrela_em, falhas_casa = None, 0
+                prox_troca, falhas_estrela = 0.0, 0
                 arco, fim_sessao, prox_loja, prox_lootbug = None, None, 0.0, 0.0
                 continue
 
@@ -719,34 +643,20 @@ def farm_base(cfg, q, stop):
                 fim_sessao = max(fim_sessao, time.time() + cfg['base_bombas_min'] * 60)
             continue
 
-        # 5) Estrelas: elas mudam de andar às xx:00 e xx:30. Com várias na lista, reveza: a chance de aparecer é
-        #    por tela limpa no andar da estrela, então trocar de andar não perde progresso.
-        if cacar:
-            h = datetime.now()
-            turno = (h.date(), h.hour, h.minute // 30)
-            trocar = len(cacar) > 1 and agora >= prox_troca
-            if (turno != estrela_em or trocar) and h.minute % 30 >= 1:
-                if casa is None and falhas_casa < 3:
-                    casa = seu_andar(cfg, q)
-                    if casa is None:
-                        falhas_casa += 1
-                        q.put("Não consegui ler o seu andar" + ("; tentando de novo..." if falhas_casa < 3 else
-                              ": o robô não vai voltar a ele antes de fechar."))
-                        stop.wait(3)
-                        continue
-                    q.put(f"Seu andar anotado: {nome_andar(casa)}")
-                if trocar:
-                    alvo = (alvo + 1) % len(cacar)
-                    prox_troca = agora + cfg['base_estrela_minutos'] * 60
-                estrela_em = turno
-                ok = ir_para_estrela(cfg, cacar[alvo], q, stop)
-                q.put(f"Indo para o andar de {cacar[alvo]}" if ok else f"Não achei {cacar[alvo]} no Stargazing")
-                if ok and casa:
-                    guardar_andar(casa, andar_atual(cfg, q))
-                if not ok:
-                    prox_troca = 0.0              # com várias, tenta logo a próxima
-                    stop.wait(5)
-                continue
+        # 5) Estrela seguida: uma só, o robô liga uma vez por sessão e o jogo troca de andar sozinho às xx:00 e
+        #    xx:30. Com várias, reveza: a chance de aparecer é por tela limpa, então trocar não perde progresso.
+        if seguir and agora >= prox_troca:
+            if not falhas_estrela:
+                alvo = (alvo + 1) % len(seguir)
+            ok = seguir_estrela(cfg, seguir[alvo], q, stop)
+            q.put(f"Seguindo {seguir[alvo]}" if ok else f"Não consegui seguir {seguir[alvo]}")
+            falhas_estrela = 0 if ok else falhas_estrela + 1
+            if not ok and falhas_estrela < 3:
+                prox_troca = time.time() + 5
+            else:
+                falhas_estrela = 0
+                prox_troca = time.time() + cfg['base_estrela_minutos'] * 60 if len(seguir) > 1 or not ok else float('inf')
+            continue
 
         if agora >= prox_status:
             prox_status = agora + 10
