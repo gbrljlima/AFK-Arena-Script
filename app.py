@@ -197,7 +197,6 @@ class App:
             'corr_fim_evento': config.CORR_FIM_EVENTO,
             'corr_payback': config.CORR_PAYBACK,
             'corr_peso_moeda': config.CORR_PESO_MOEDA,
-            'corr_inimigo': dict(config.CORR_INIMIGO),
             'vigia_segundos': config.VIGIA_SEGUNDOS,
             'vigia_reaberturas': config.VIGIA_REABERTURAS,
             'caminho_google_play': resource_path(os.path.join(config.PASTA_IMAGENS, config.IMG_GOOGLE_PLAY)),

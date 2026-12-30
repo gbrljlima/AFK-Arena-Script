@@ -213,10 +213,7 @@ CORR_TOQUES = 2                          # toques por minério (azevinho e sino 
 CORR_PAUSA = 3.0                         # segundos entre coletas (nasce 1 minério a cada ~5 s)
 CORR_FIM_EVENTO = '2026-12-31 19:30'     # contador da aba Rewards: define até quando vale investir em renda
 CORR_PAYBACK = 0.45                      # só compra renda de flocos que se paga em até 45% do tempo restante
-CORR_PESO_MOEDA = 0.25                   # valor de +1% de moedas comparado a +1% de força
-# Inimigo usado no modelo: o chefe da onda ~215. ESTIMATIVA linear a partir de dois chefes lidos no painel
-# (onda 110: ataque 212, armadura 31; onda 115: ataque 224, armadura 33), já com as suas reduções.
-CORR_INIMIGO = dict(atk=464, armor=73, acc=10, dodge=5, crit=0.10, cdmg=1.8, atime=1.34)
+CORR_PESO_MOEDA = 0                      # reta final: renda de moedas não se paga mais
 # Segundos sem achar o evento até o robô salvar a tela e reabrir o jogo; e quantas vezes ele tenta
 VIGIA_SEGUNDOS = 180
 VIGIA_REABERTURAS = 3

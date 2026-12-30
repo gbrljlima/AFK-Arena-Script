@@ -93,22 +93,22 @@ def coletar(img, cfg):
 
 
 # ----------------------------------------------------------------------------
-# Tabelas (custo do nível n+1 = base * razão**n)
+# Tabelas (custo do nível n+1 = base * razão**n, ou base + soma*n quando há `soma`)
 # ----------------------------------------------------------------------------
 # Efeitos (somados ao painel do jogador/inimigo):
 #   atk, hp: valor fixo, multiplicado pelos bônus percentuais | atk_x, hp_x: parcela do multiplicador próprio
 #   armor, crit, cdmg, dodge, acc, regen, ls, ls_amt, atime | i_atk, i_cdmg, i_atime: no inimigo
 #   moeda: bônus somado ao "Coin Bonus" | moeda_x: multiplicador | mult_*: melhorias de flocos
 # compra=False: a linha existe (conta na ordem da seção), mas o robô não compra.
-def _l(chave, nmax, base, razao=1.4, compra=True, **ef):
-    return dict(chave=chave, nmax=nmax, base=base, razao=razao, compra=compra, ef=ef)
+def _l(chave, nmax, base, razao=1.4, compra=True, soma=None, **ef):
+    return dict(chave=chave, nmax=nmax, base=base, razao=razao, compra=compra, soma=soma, ef=ef)
 
 
 SECOES_REFINERY = {
     # Escolher um boon é decisão permanente: "Unlock a Boon" fica de fora.
     'gem': [_l('gem_boon', 10, 10, compra=False), _l('gem_atk', 15, 2, atk=5), _l('gem_hp', 15, 3, hp=15),
             _l('gem_moeda', 10, 3, moeda=.20), _l('gem_ls', 10, 5, ls=.003), _l('gem_spawn', 10, 7, compra=False),
-            _l('gem_auto', 1, 10, compra=False), _l('gem_hpx', 5, 50, hp_x=.10),
+            _l('gem_auto', 1, 10, compra=False), _l('gem_hpx', 5, 50, soma=100, hp_x=.10),
             _l('gem_moedax', 10, 100, compra=False)],
     'bola': [_l('bola_tap', 10, 2, compra=False), _l('bola_auto', 18, 4, compra=False), _l('bola_atk', 20, 3, atk=1),
              _l('bola_hp', 20, 2, hp=4), _l('bola_refino', 1, 10, compra=False), _l('bola_arm', 15, 10, armor=1)],
@@ -136,10 +136,10 @@ SECOES_FLOCOS = {
 }
 
 # Training: (coluna, ícone, nível máximo) identifica cada nó. Só os que não chegam ao máximo cedo;
-# Vitality (99 níveis) fica fora: no fim custa mais que os outros e rende bem menos.
+# Vitality (99 níveis) é a primeira do alto da árvore.
 # Os de baixo nível já vêm no máximo quando o Corrupted Mode avança (o robô não compra os que faltarem).
 NOS = [
-    dict(_l('vit', 99, 40, 1.15, compra=False), x=540, icone='no_vida'),
+    dict(_l('vit', 99, 40, 1.15, hp=4), x=540, icone='no_vida'),
     dict(_l('passo', 20, 11000, 1.2, dodge=.5, acc=.5), x=240, icone='no_bota'),
     dict(_l('familia', 20, 9000, 1.2, compra=False), x=440, icone='no_refino'),
     dict(_l('corpo', 20, 35000, 1.2, hp=8), x=240, icone='no_vida'),
@@ -157,6 +157,8 @@ NOS = [
 
 
 def custo(item, nivel):
+    if item['soma']:
+        return item['base'] + item['soma'] * nivel
     return item['base'] * item['razao'] ** nivel
 
 
@@ -211,16 +213,98 @@ def ler_painel_jogador(img):
     return P if plausivel else None
 
 
-def forca(P, E):
-    """log(quanto o jogador aguenta x quanto bate): +0,01 = 1% mais forte. Não depende da vida do inimigo."""
-    dano = max(1.0, P['atk'] - E['armor']) * (1 + min(1, P['crit']) * (P['cdmg'] - 1))
-    acerto = 1 - max(0, E['dodge'] - P['acc']) / 100
+def _trocas(P, vida, dano, critico, erro, cadencia):
+    """Luta contra um inimigo, em média até ele cair: (golpes que ele dá, soma do seu dano, soma do dano²).
+    Enumera os golpes críticos, normais e errados. O dano além da vida do inimigo não conta (não cura)."""
+    c, n = P['crit'] * (1 - erro), (1 - P['crit']) * (1 - erro)
+    c = min(c, 1 - erro)
+    n = 1 - erro - c
+    vivos, golpes, util, util2, antes = {0.0: 1.0}, 0.0, 0.0, 0.0, 0.0
     atime = max(TEMPO_ATAQUE_MIN, P['atime'])
-    dps = dano * acerto / atime
-    golpe = max(1.0, E['atk'] - P['armor']) * (1 + E['crit'] * (max(1, E['cdmg']) - 1))
-    entra = golpe * min(1, max(0.05, 1 - max(0, P['dodge'] - E['acc']) / 100)) / E['atime']
-    cura = P['regen'] + P['ls'] * P['ls_amt'] * dano * acerto / atime
-    return math.log(dps) + math.log(P['hp'] / max(entra - cura, 0.15 * entra))
+    for i in range(1, 40):
+        p = sum(vivos.values())
+        if p < 1e-3:
+            break
+        # O primeiro golpe dele sai em algum momento de 0 a PRIMEIRO_GOLPE s; os outros, a cada `cadencia`.
+        t = i * atime
+        ate_t = sum(min(1.0, max(0.0, (t - k * cadencia) / PRIMEIRO_GOLPE)) for k in range(int(t / cadencia) + 1))
+        golpes += p * (ate_t - antes)
+        antes = ate_t
+        novo = {}
+        for feito, prob in vivos.items():
+            for d, q in ((dano * critico, c), (dano, n), (0.0, erro)):
+                util += prob * q * min(d, vida - feito)
+                util2 += prob * q * min(d, vida - feito) ** 2
+                if q > 0 and feito + d < vida:
+                    novo[feito + d] = novo.get(feito + d, 0) + prob * q
+        vivos = novo
+    return golpes, util, util2
+
+
+def _saldo_na_onda(P, E, w):
+    """(média, variância) da vida que você ganha ou perde ao passar pela onda `w`."""
+    media, var = P['regen'] * VELOCIDADE_EVENTO * SEGUNDOS_POR_ONDA, 0.0
+    for i, (por_onda, a, a0, r, r0, esq, prec, crit, cdmg, cadencia) in enumerate(INIMIGOS):
+        vezes = 1 / 5 if i == 0 else INIMIGOS_POR_ONDA / (len(INIMIGOS) - 1)
+        dano = max(1.0, P['atk'] - max(0, r * w + r0))
+        golpes, util, util2 = _trocas(P, por_onda * (w + 1), dano, P['cdmg'], max(0, esq - P['acc']) / 100, cadencia)
+        golpe, k = max(1.0, a * w + a0 + E['atk'] - P['armor']), max(1, cdmg + E['cdmg'])
+        acerta = min(1, max(0.05, 1 - max(0, P['dodge'] - prec) / 100))
+        sofre, cura = golpes * acerta * golpe * (1 + crit * (k - 1)), util * P['ls'] * P['ls_amt']
+        media += vezes * (cura - sofre)
+        var += vezes * (golpes * acerta * golpe ** 2 * (1 + crit * (k * k - 1)) + util2 * P['ls'] * P['ls_amt'] ** 2)
+    return media, var
+
+
+# Medido no painel do inimigo em 30/12/2026, ondas 51 a 385 (retas com erro < 1), já com as reduções da época
+# (Power Sap 16 e Songbird 15): vida por onda, ataque, armadura, esquiva, precisão, crítico, dano crítico, cadência.
+INIMIGOS = (
+    (60, 2.4, -68, .4, -13, 5, 10, .10, 1.68, 1.6),        # Snow King (chefe a cada 5 ondas)
+    (6, .667, -71, .4, -17, 12, 10, .05, 1.18, 0.7),       # Elf
+    (8, 1.2, -71, .4, -17, 35, 0, .05, 1.18, 1.0),         # Pudding
+    (15, 1.2, -71, .4, -16, 0, 0, .03, 1.18, 1.4),         # Tree
+    (25, 1.05, -71, .4, -12, 0, 0, .02, 1.18, 1.8),        # Snowman
+    (12, 1.5, -71, .4, -15, 5, 0, .05, 1.18, 1.2),         # Nutcracker
+    (5, 3.0, -67, .4, -18, 0, 0, .20, 1.68, 1.3),          # Mimic
+)
+# Níveis lidos em 30/12: valem até a leitura de cada aba (os que já estão no máximo o robô não relê no Training).
+NIVEIS_MEDIDOS = dict(yule=17, krampus=15, chapeu=10, az_hpx=5, gem_hpx=1, fl_atkx=12, fl_hpx=13)
+REDUCOES_MEDIDAS = {'dreno': 16, 'melodia': 15}            # níveis que já estão nas retas acima
+INIMIGOS_POR_ONDA, SEGUNDOS_POR_ONDA, VELOCIDADE_EVENTO = 3, 4.7, 1.3
+PRIMEIRO_GOLPE = 0.65            # calibrado pelos golpes sofridos na corrida que caiu na onda 385
+
+
+def reducoes(niveis):
+    """Quanto o inimigo mudou desde a medição, pelos níveis de Power Sap e Songbird's Melody."""
+    d = {k: niveis.get(k, n) - n for k, n in REDUCOES_MEDIDAS.items()}
+    return dict(atk=-d['dreno'] - 2 * d['melodia'], cdmg=-.02 * d['dreno'], atime=0.0)
+
+
+def forca(P, E):
+    """Onda em que você cai, em média: +1 = uma onda mais longe. Acompanha a distribuição da sua vida onda a onda:
+    ela não passa do máximo, e quem chega a zero sai da conta."""
+    n, passo = 150, 10
+    vida = (np.arange(n) + 0.5) * P['hp'] / n
+    prob = np.zeros(n)
+    prob[-1] = 1.0
+    limites = np.arange(1, n) * P['hp'] / n
+    cdf = np.vectorize(lambda z: 0.5 * (1 + math.erf(z / math.sqrt(2))))
+    zs = np.linspace(-8, 8, 3201)
+    tabela = cdf(zs)
+    onda = 100.0
+    for w in range(100, 2000, passo):
+        media, var = _saldo_na_onda(P, E, w + passo / 2)
+        desvio = math.sqrt(max(var, 1.0))
+        # T[i, j]: chance de ir da faixa i para a j; abaixo de zero sai, acima do máximo fica na última.
+        z = (np.concatenate(([0.0], limites))[None, :] - vida[:, None] - media) / desvio
+        acum = np.concatenate((np.interp(z, zs, tabela), np.ones((n, 1))), axis=1)
+        T = np.diff(acum, axis=1)
+        for _ in range(passo):
+            prob = prob @ T
+            onda += prob.sum()
+        if prob.sum() < 1e-3:
+            break
+    return onda
 
 
 # Quais melhorias alimentam cada multiplicador próprio: chave -> passo por nível
@@ -234,7 +318,7 @@ def _mult(niveis, tipo):
 
 
 def valor(item, P, E, niveis, peso_moeda):
-    """Ganho de força (em log) ao comprar 1 nível. Renda de moedas entra com peso reduzido."""
+    """Ondas a mais ao comprar 1 nível. `peso_moeda`: quantas ondas vale dobrar (em log) a renda de moedas."""
     ef, n = item['ef'], niveis.get(item['chave'], 0)
     P2, E2 = dict(P), dict(E)
     P2['atk'] += ef.get('atk', 0) * _mult(niveis, 'atk_x')
@@ -492,7 +576,7 @@ def passada_refinery(cfg, estado, q, stop):
                 break
             it = op[2]
             g = op[0] * custo(it, estado['niveis'][it['chave']])
-            if not _comprar_linha(cfg, SECOES_REFINERY, it, estado, q, stop, f'barras ({secao})', f'+{g:.2%} de força'):
+            if not _comprar_linha(cfg, SECOES_REFINERY, it, estado, q, stop, f'barras ({secao})', f'+{g:.2f} ondas'):
                 continue
             _registrar(it, estado)
             if cfg.get('simulacao'):
@@ -529,7 +613,7 @@ def opcoes_flocos(cfg, niveis, vivos, P, E, bloqueados=()):
         if not it['compra'] or k not in niveis or niveis[k] >= it['nmax'] or k in bloqueados:
             continue
         g = valor(it, P, E, niveis, cfg['corr_peso_moeda'])
-        attr.append((g / custo(it, niveis[k]), k in vivos, it, f'+{g:.2%} de força'))
+        attr.append((g / custo(it, niveis[k]), k in vivos, it, f'+{g:.2f} ondas'))
     return attr
 
 
@@ -598,7 +682,7 @@ def _vistas_training(cfg, stop):
     e o fim da lista é um ponto fixo (a inércia da rolagem varia uns 35 px por passo)."""
     _ao_limite(60, 1200, 500)
     ant = None
-    for _ in range(5):
+    for _ in range(10):                           # até o alto da árvore (Vitality)
         if stop.is_set():
             return
         img = A._img_estavel()
@@ -623,7 +707,7 @@ def _ler_nos(cfg, stop):
             for c in cands:
                 if nivel and nivel[1] == c['nmax'] and nivel[0] <= nivel[1]:
                     lidos[c['chave']], onde[c['chave']] = nivel[0], (i, cx, cy)
-        if 'passo' in lidos or comprar <= set(lidos):   # Quick Step está na linha mais alta que interessa
+        if comprar <= set(lidos):
             break
     return lidos, onde
 
@@ -648,6 +732,7 @@ def passada_training(cfg, estado, q, stop):
     A._ir_para_aba('training')
     lidos, onde = _ler_nos(cfg, stop)
     estado['niveis'].update(lidos)
+    estado['E'] = reducoes(lidos)
     A._log(f"Training: nós lidos {lidos}", q)
     por_chave = {n['chave']: n for n in NOS}
     sem_saldo = float('inf')                      # menor custo que já apareceu apagado
@@ -664,7 +749,7 @@ def passada_training(cfg, estado, q, stop):
         if op is None:
             if melhor:
                 A._log(f"Training: juntando para {melhor[2]['chave']} (~{melhor[4]:,.0f} moedas, "
-                       f"+{melhor[3]:.2%} de força).", q)
+                       f"+{melhor[3]:.2f} ondas).", q)
             return
         it, g, c = op[2], op[3], op[4]
         k, nv = it['chave'], estado['niveis'][it['chave']]
@@ -676,7 +761,7 @@ def passada_training(cfg, estado, q, stop):
         if A._botao_vivo(img, 750, 985, 1450, 1520) < 0.3:
             sem_saldo = min(sem_saldo, c)
             continue
-        texto = f"Training {k}: nível {nv} -> {nv + 1} por ~{c:,.0f} moedas (+{g:.2%} de força)"
+        texto = f"Training {k}: nível {nv} -> {nv + 1} por ~{c:,.0f} moedas (+{g:.2f} ondas)"
         if cfg.get('simulacao'):
             A._log("SIMULAÇÃO " + texto, q)
             estado['compras'] += 1
@@ -727,7 +812,7 @@ def comprar(cfg, q, stop):
         A._log("Corrupted: não consegui ler o painel do jogador; sem compras nesta passada.", q)
         return
     A._log(f"Corrupted: atributos lidos {P}", q)
-    estado = dict(P=P, E=dict(cfg['corr_inimigo']), niveis={}, bloqueados=set(), compras=0)
+    estado = dict(P=P, E=reducoes({}), niveis=dict(NIVEIS_MEDIDOS), bloqueados=set(), compras=0)
     for passada in (passada_flocos, passada_refinery, passada_training):
         if not _pode(cfg, estado, stop):
             break
