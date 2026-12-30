@@ -159,6 +159,7 @@ class App:
             'base_minutos_freebie': config.BASE_MINUTOS_FREEBIE,
             'base_sessao_min': config.BASE_SESSAO_MIN if self.modo_economico else 0,
             'base_pausa_min': config.BASE_PAUSA_MIN,
+            'base_sessao_max_min': config.BASE_SESSAO_MAX_MIN,
             'base_gerir_bombas': self.gerir_bombas,
             'base_gem_cheia': config.BASE_GEM_CHEIA,
             'base_comprar_velocidade': self.comprar_velocidade,

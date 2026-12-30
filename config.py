@@ -142,6 +142,7 @@ BASE_MINUTOS_FREEBIE = 60                # intervalo entre idas à loja (cabem 1
 # que os Freebies levam para encher). Medido: o jogo aberto usa ~7% da CPU (Ryzen 5 5600X) e ~5% da GPU.
 BASE_SESSAO_MIN = 15
 BASE_PAUSA_MIN = 105
+BASE_SESSAO_MAX_MIN = 60                 # as compras com gemas esticam a sessão; daqui em diante não compra mais
 # Oferta "Game Speed 2x" e "Bomb Recharge 10x" dos lootbugs: únicas compras com gemas do farm base (dá para desligar na janela)
 BASE_VELOCIDADE_PRECO_MAX = 20           # acima disso não compra (preço visto: 14)
 BASE_BOMBAS_PRECO_MAX = 20               # idem (preço visto: 14)

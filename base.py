@@ -512,7 +512,7 @@ def farm_base(cfg, q, stop):
     total = dict(gr=0, estrelas=0, lootbugs=0, freebies=0, velocidade=0, bombas=0)
     arco, prox_loja, prox_lootbug, prox_status = None, 0.0, 0.0, 0.0
     falhas_gr = ponto = 0
-    vel_fim, fim_normal = 0.0, None
+    vel_fim = fim_compras = 0.0
     seguir, alvo, prox_troca = cfg['base_estrelas'], -1, 0.0   # vazio = não mexe na estrela seguida no jogo
     falhas_estrela = 0
     bombas_faltam = 0                         # tentativas de gastar as bombas no começo da sessão
@@ -545,7 +545,8 @@ def farm_base(cfg, q, stop):
         # 0) Modo econômico: a sessão acabou.
         if cfg['base_sessao_min']:
             if fim_sessao is None:
-                fim_sessao = fim_normal = agora + cfg['base_sessao_min'] * 60
+                fim_sessao = agora + cfg['base_sessao_min'] * 60
+                fim_compras = agora + cfg['base_sessao_max_min'] * 60
                 bombas_faltam = 3 if cfg['base_gerir_bombas'] else 0
             elif agora >= fim_sessao:
                 # Fechar seguindo a estrela rende 5x mais estrelas offline (wiki, página Offline).
@@ -620,12 +621,12 @@ def farm_base(cfg, q, stop):
 
         # 4) Lootbugs: um ponto a cada poucos segundos; achou um, tenta o seguinte logo.
         if agora >= prox_lootbug:
-            # No modo econômico, não compra mais se a velocidade já paga cobre o resto da sessão: senão compras
-            # seguidas manteriam o jogo aberto sem fim. Assim ela passa do normal em no máximo uma duração.
-            pode = not cfg['base_sessao_min'] or (fim_normal is not None and max(vel_fim, agora) < fim_normal)
-            cfg_bug = cfg if pode else {**cfg, 'base_comprar_velocidade': False}
-            if cfg['base_sessao_min'] and (fim_normal is None or agora >= fim_normal):
-                cfg_bug = {**cfg_bug, 'base_comprar_bombas': False}     # mesma regra: não estica a sessão sem fim
+            # No modo econômico, compra todas as ofertas até a sessão chegar a base_sessao_max_min: cada compra estica
+            # a sessão, e sem esse teto o jogo poderia ficar aberto sem fim.
+            cfg_bug = cfg
+            if cfg['base_sessao_min']:
+                cfg_bug = {**cfg, 'base_comprar_velocidade': cfg['base_comprar_velocidade'] and max(vel_fim, agora) < fim_compras,
+                           'base_comprar_bombas': cfg['base_comprar_bombas'] and agora < fim_compras}
             achou, comprou = pegar_lootbug(cfg_bug, ponto, q, stop)
             ponto = (ponto + 1) % len(LOOTBUGS)
             prox_lootbug = time.time() + (0 if achou else 4)
