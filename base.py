@@ -138,6 +138,18 @@ def disparar(cfg, bomba, stop):
     return False
 
 
+def arco_iris_esperando(cfg, stop, folga=5):
+    """Imagem do mapa parado num Golden Rainbow, ou None. Só vale se você não mexe no mouse nem no teclado há
+    `folga` segundos."""
+    a = None if voce_jogando(folga) else S.screenshot_array()
+    if a is None or not no_mapa(a, cfg) or not andar_arco_iris(a):
+        return None
+    stop.wait(1)
+    b = S.screenshot_array()
+    ok = b is not None and no_mapa(b, cfg) and andar_arco_iris(b) and parado(a, b)
+    return b if ok and not voce_jogando(folga) and not stop.is_set() else None
+
+
 def golden_rainbow(cfg, img, stop):
     """Chame com o jogo pausado no andar. Retorna True se o andar foi limpo."""
     aberto = _painel(cfg, stop)                   # o painel volta fechado quando o jogo reabre
@@ -527,8 +539,15 @@ def farm_base(cfg, q, stop):
 
     while not stop.is_set():
         if voce_jogando():
-            q.put("Você está usando o BlueStacks: robô em espera...")
             arco = None
+            # O Golden Rainbow deixa o jogo parado: esse o robô limpa assim que seu mouse para por alguns segundos.
+            img = arco_iris_esperando(cfg, stop)
+            if img is not None:
+                if golden_rainbow(cfg, img, stop)[0]:
+                    total['gr'] += 1
+                    q.put(f"Golden Rainbow limpo ({total['gr']})")
+                continue
+            q.put("Você está usando o BlueStacks: robô em espera...")
             stop.wait(3)
             continue
         agora = time.time()
@@ -638,7 +657,8 @@ def farm_base(cfg, q, stop):
             # Contrato parado = a barra demora: olha com menos frequência. Mudou = volta ao ritmo normal.
             contratos['espera'] = cfg['base_contratos_seg'] if not ok or contratos['mudou'] else \
                 min(cfg['base_contratos_seg_max'], contratos['espera'] * 1.5)
-            prox_contratos = time.time() + contratos['espera']
+            # Com compras planejadas, volta logo: passa pelo mapa antes para limpar um Golden Rainbow que esteja esperando.
+            prox_contratos = time.time() + (3 if ok and contratos.get('plano') else contratos['espera'])
             continue
 
         # 4) Lootbugs: um ponto a cada poucos segundos; achou um, tenta o seguinte logo.

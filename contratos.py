@@ -203,35 +203,42 @@ def _comprar_linha(cfg, linha, quantos, q, stop):
     return feitas
 
 
-def gastar_pontos(cfg, pontos, q, stop):
-    """Lê a lista, planeja e compra. Retorna o preço da próxima melhoria desejada (para não reler a lista antes)."""
-    img = S.screenshot_array()
-    if img is None:
-        return 0
-    if img[BUY_1[1] - 20, BUY_1[0] - 60][1] < 130:           # "Buy 1" precisa estar selecionado (verde)
-        _tocar(*BUY_1)
-        time.sleep(0.6)
-        img = S.screenshot_array()
-        if img is None or img[BUY_1[1] - 20, BUY_1[0] - 60][1] < 130:
-            return 0
+def ler_plano(cfg, pontos, stop):
+    """Lê a lista e decide as compras. Retorna ([(linha, níveis)], preço da próxima melhoria desejada)."""
     lista = []
     for img in _paginas(cfg, stop):
         for l in linhas(img, cfg):
             if not any(_mesma(l['icone'], o['icone']) for o in lista):
                 lista.append(l)
     if stop.is_set() or not lista:
-        return 0
+        return [], 0
     plano, falta = planejar(lista, pontos)
-    if not plano:
-        return falta or 10 ** 9
+    return [(lista[i], n) for i, n in plano.items()], falta or 10 ** 9
+
+
+def comprar_plano(cfg, plano, q, stop):
+    """Percorre a lista uma vez e compra o que foi planejado."""
+    img = S.screenshot_array()
+    if img is None:
+        return
+    if img[BUY_1[1] - 20, BUY_1[0] - 60][1] < 130:           # "Buy 1" precisa estar selecionado (verde)
+        _tocar(*BUY_1)
+        time.sleep(0.6)
+        img = S.screenshot_array()
+        if img is None or img[BUY_1[1] - 20, BUY_1[0] - 60][1] < 130:
+            return
+    falta = list(plano)
     for img in _paginas(cfg, stop):
-        for l in linhas(img, cfg):
-            i = next((i for i in plano if _mesma(l['icone'], lista[i]['icone'])), None)
-            if i is not None:
-                _comprar_linha(cfg, l, plano.pop(i), q, stop)
-        if not plano:
+        while img is not None and falta and not stop.is_set():
+            achado = next(((l, p) for l in linhas(img, cfg) for p in falta if _mesma(l['icone'], p[0]['icone'])), None)
+            if not achado:
+                break
+            falta = [p for p in falta if p is not achado[1]]
+            _comprar_linha(cfg, achado[0], achado[1][1], q, stop)
+            time.sleep(0.4)
+            img = S.screenshot_array()                       # a linha que chega ao máximo some e as outras sobem
+        if not falta:
             break
-    return falta or 10 ** 9
 
 
 def _craft_all_laranja(img):
@@ -261,10 +268,12 @@ def fabricar_tudo(stop):
 def passada(cfg, estado, q, stop):
     """Uma passada, a partir do mapa. `estado` guarda o contrato, o andar e o alvo de pontos entre as passadas.
     Retorna True se conseguiu ler os contratos. Quem chama fecha o menu (voltar ao mapa)."""
-    if _abrir(cfg, BOTAO_CRAFT, 'craft_all', stop) is None:
-        return False
-    if not fabricar_tudo(stop):
-        q.put("Contratos: o Craft All não confirmou desta vez.")
+    plano = estado.pop('plano', None)                        # compras decididas na passada anterior
+    if not plano:
+        if _abrir(cfg, BOTAO_CRAFT, 'craft_all', stop) is None:
+            return False
+        if not fabricar_tudo(stop):
+            q.put("Contratos: o Craft All não confirmou desta vez.")
     img = _abrir(cfg, BOTAO_CONTRATOS, 'auto_complete', stop)
     if img is None:
         return False
@@ -274,8 +283,13 @@ def passada(cfg, estado, q, stop):
     img, lido = _esperar_contratos(cfg, stop)
     if not lido or lido[0] is None:
         return False
-    if cfg['base_contratos_gastar'] and lido[1] and lido[1] >= estado.get('alvo', 0):
-        estado['alvo'] = gastar_pontos(cfg, lido[1], q, stop)
+    if plano:
+        comprar_plano(cfg, plano, q, stop)
+    elif cfg['base_contratos_gastar'] and lido[1] and lido[1] >= estado.get('alvo', 0):
+        estado['plano'], estado['alvo'] = ler_plano(cfg, lido[1], stop)
+    if stop.is_set():
+        return False
+    if plano:
         img, lido = _esperar_contratos(cfg, stop, 8)
         if not lido or lido[0] is None:
             return False
