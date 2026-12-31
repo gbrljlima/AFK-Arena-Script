@@ -31,8 +31,10 @@ class App:
         self.modo_economico = True
         self.comprar_velocidade = True
         self.comprar_bombas = True
+        self.contratos = False
+        self.contratos_gastar = True
         self.gerir_bombas = True
-        self.root.geometry("450x340")
+        self.root.geometry("450x400")
 
         self.abas = ttk.Notebook(self.root)
         self.abas.pack(expand=True, fill="both")
@@ -93,6 +95,12 @@ class App:
         self.check_var_bombas10 = tk.BooleanVar(value=True)
         ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_bombas10,
                         text="Comprar recarga de bombas 10x dos lootbugs (gasta gemas)").pack()
+        self.check_var_contratos = tk.BooleanVar(value=False)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_contratos,
+                        text="Farmar contratos (fabrica as barras e vai ao andar que o contrato pede)").pack()
+        self.check_var_contratos_gastar = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.frame_obelisk, variable=self.check_var_contratos_gastar,
+                        text="Gastar os pontos de contrato nas melhorias").pack()
         self.start_natal_button = ttk.Button(self.frame_natal, text="Iniciar evento de Natal", command=self.start_automation_natal)
         self.start_natal_button.pack(padx=5, pady=10)
         # Compras de melhorias dentro do Natal: o farm e as compras se alternam na mesma automação
@@ -161,6 +169,11 @@ class App:
             'base_pausa_min': config.BASE_PAUSA_MIN,
             'base_sessao_max_min': config.BASE_SESSAO_MAX_MIN,
             'base_gerir_bombas': self.gerir_bombas,
+            'pasta_contratos': resource_path(os.path.join(config.PASTA_IMAGENS, config.PASTA_CONTRATOS)),
+            'base_contratos': self.contratos,
+            'base_contratos_gastar': self.contratos_gastar,
+            'base_contratos_seg': config.BASE_CONTRATOS_SEG,
+            'base_contratos_seg_max': config.BASE_CONTRATOS_SEG_MAX,
             'base_gem_cheia': config.BASE_GEM_CHEIA,
             'base_comprar_velocidade': self.comprar_velocidade,
             'base_velocidade_preco_max': config.BASE_VELOCIDADE_PRECO_MAX,
@@ -241,6 +254,8 @@ class App:
         self.modo_economico = self.check_var_economico.get()
         self.comprar_velocidade = self.check_var_velocidade.get()
         self.comprar_bombas = self.check_var_bombas10.get()
+        self.contratos = self.check_var_contratos.get()
+        self.contratos_gastar = self.check_var_contratos_gastar.get()
         self.gerir_bombas = self.check_var_bombas.get()
         self._iniciar_automacao(obelisk_miner, 'obelisk')
 

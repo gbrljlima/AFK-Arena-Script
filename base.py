@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 import auto_upgrades as A
+import contratos as CT
 import script as S
 
 BOTAO_LOJA = (919, 1815)
@@ -88,6 +89,11 @@ def achar_estrelas(img, cfg):
     dourado; as paredes douradas e os números de dano têm outra cor."""
     area = img[125:1240, 110:940]
     m = cv2.inRange(area, (105, 205, 220), (160, 250, 255))
+    if cv2.countNonZero(m) > 40000:
+        # Fundo creme (andar 36) na faixa da estrela: tira cada cor chapada que cobre mais do que uma estrela cobriria.
+        cor = area[..., 0].astype(np.int32) << 16 | area[..., 1].astype(np.int32) << 8 | area[..., 2]
+        cores, quantos = np.unique(cor[m > 0], return_counts=True)
+        m[np.isin(cor, cores[quantos > 3500])] = 0
     achadas = _manchas_de_estrela(m)
     if achadas:
         # O minério de buraco negro (andares 29 e 30) é um anel dourado da mesma cor: apaga os anéis e refaz.
@@ -514,6 +520,7 @@ def farm_base(cfg, q, stop):
     falhas_gr = ponto = 0
     vel_fim = fim_compras = 0.0
     seguir, alvo, prox_troca = cfg['base_estrelas'], -1, 0.0   # vazio = não mexe na estrela seguida no jogo
+    contratos, prox_contratos = {'espera': cfg['base_contratos_seg']}, 0.0
     falhas_estrela = 0
     bombas_faltam = 0                         # tentativas de gastar as bombas no começo da sessão
     fim_sessao = None                         # modo econômico: hora de fechar (conta a partir do mapa aberto)
@@ -572,6 +579,7 @@ def farm_base(cfg, q, stop):
                     return
                 prox_troca, falhas_estrela = 0.0, 0
                 arco, fim_sessao, prox_loja, prox_lootbug = None, None, 0.0, 0.0
+                prox_contratos = 0.0
                 continue
 
         # 1) Estrelas somem em segundos: vêm primeiro.
@@ -619,6 +627,20 @@ def farm_base(cfg, q, stop):
         else:
             arco = None
 
+        # Contratos: fabrica as barras, gasta os pontos e vai ao andar do minério que o contrato atual pede.
+        if cfg['base_contratos'] and arco is None and agora >= prox_contratos:
+            ok = CT.passada(cfg, contratos, q, stop)
+            if stop.is_set():
+                return
+            voltar_ao_mapa(cfg, q)
+            if not ok:
+                q.put("Contratos: não consegui ler o menu; tento de novo daqui a pouco.")
+            # Contrato parado = a barra demora: olha com menos frequência. Mudou = volta ao ritmo normal.
+            contratos['espera'] = cfg['base_contratos_seg'] if not ok or contratos['mudou'] else \
+                min(cfg['base_contratos_seg_max'], contratos['espera'] * 1.5)
+            prox_contratos = time.time() + contratos['espera']
+            continue
+
         # 4) Lootbugs: um ponto a cada poucos segundos; achou um, tenta o seguinte logo.
         if agora >= prox_lootbug:
             # No modo econômico, compra todas as ofertas até a sessão chegar a base_sessao_max_min: cada compra estica
@@ -646,7 +668,8 @@ def farm_base(cfg, q, stop):
 
         # 5) Estrela seguida: uma só, o robô liga uma vez por sessão e o jogo troca de andar sozinho às xx:00 e
         #    xx:30. Com várias, reveza: a chance de aparecer é por tela limpa, então trocar não perde progresso.
-        if seguir and agora >= prox_troca:
+        #    Farmando contratos, quem escolhe o andar são eles.
+        if seguir and not cfg['base_contratos'] and agora >= prox_troca:
             if not falhas_estrela:
                 alvo = (alvo + 1) % len(seguir)
             ok = seguir_estrela(cfg, seguir[alvo], q, stop)
